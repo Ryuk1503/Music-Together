@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:together": "vite build --config vite.together.config.js",
     "preview": "vite preview"
   },
   "dependencies": {

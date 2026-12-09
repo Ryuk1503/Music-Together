@@ -1,6 +1,6 @@
 const { nextSong, addToQueue, updatePlaybackState } = require('./roomManager');
 const { getRecommendations } = require('./recommendations');
-const { rememberArtist, chooseRecommendation } = require('./artistPreference');
+const { rememberArtist, chooseRecommendation, recommendationExclusions, getRoomRecommendations, rememberRecommendation } = require('./artistPreference');
 
 function durationSeconds(value) {
   if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : 0;
@@ -9,33 +9,37 @@ function durationSeconds(value) {
 }
 
 // Called by the server clock, so screen-off browser timer throttling is irrelevant.
-async function prepareQueueEnd(room, { recommend = getRecommendations, notify = () => {}, isCurrent = () => true, now = Date.now() } = {}) {
+async function prepareQueueEnd(room, { recommend = getRecommendations, popular, deferSelection = false, notify = () => {}, isCurrent = () => true, now = Date.now() } = {}) {
   const current = room.queue[room.currentIndex];
-  if (!current || !room.autoplay || !room.isPlaying || room.ending || !room.members.size ||
+  if (!current || room.playbackMode === 'repeat' || !room.autoplay || !room.isPlaying || room.ending || !room.members.size ||
       room.currentIndex + 1 < room.queue.length || room.autoplayRequest || room.earlyAutoplayRequest ||
       room.earlyAutoplayAttempt === current) return;
   const duration = room.audioClock?.song === current ? room.audioClock.duration : durationSeconds(current.duration);
   const position = room.currentTime + Math.max(0, now - room.lastSyncedAt) / 1000;
   if (!duration || duration - position > 10) return;
   room.earlyAutoplayAttempt = current;
-  const request = { song: current, promise: Promise.resolve().then(() => recommend(current.videoId)) };
+  const request = { song: current, promise: Promise.resolve().then(() => getRoomRecommendations(room, current, recommend, popular, deferSelection)) };
   room.earlyAutoplayRequest = request;
   try {
     const candidates = await request.promise;
-    if (room.earlyAutoplayRequest !== request || !isCurrent() || room.ending || !room.autoplay ||
+    if (deferSelection) return;
+    if (room.earlyAutoplayRequest !== request || room.playbackMode === 'repeat' || !isCurrent() || room.ending || !room.autoplay ||
         !room.isPlaying || !room.members.size || room.queue[room.currentIndex] !== current ||
         room.currentIndex + 1 < room.queue.length) return;
-    const excluded = new Set([...room.queue.map(song => song.videoId), ...(room.recentVideoIds || [])]);
+    const excluded = recommendationExclusions(room, current);
     const song = chooseRecommendation(room, current, candidates, excluded);
-    if (song && addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true })) notify();
+    if (song && addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true })) {
+      rememberRecommendation(room, song);
+      notify();
+    }
   } catch { /* Normal end-of-track autoplay remains the fallback. */ }
   finally {
-    if (room.earlyAutoplayRequest === request) room.earlyAutoplayRequest = null;
+    if (!deferSelection && room.earlyAutoplayRequest === request) room.earlyAutoplayRequest = null;
   }
 }
 
 // One outstanding selection per room; queue additions always take priority.
-async function advanceRoom(room, { notify, recommend = getRecommendations, isCurrent = () => true, failed = false }) {
+async function advanceRoom(room, { notify, recommend = getRecommendations, popular, personalize, isCurrent = () => true, failed = false }) {
   if (room.autoplayRequest) {
     // A manually queued track must remain skippable while recommendations load.
     if (room.currentIndex + 1 >= room.queue.length) return;
@@ -46,7 +50,7 @@ async function advanceRoom(room, { notify, recommend = getRecommendations, isCur
   const prepared = room.earlyAutoplayRequest;
   room.earlyAutoplayRequest = null;
   if (!failed) rememberArtist(room, current);
-  room.recentVideoIds = [...(room.recentVideoIds || []), current.videoId].slice(-50);
+  if (room.recentVideoIds?.at(-1) !== current.videoId) room.recentVideoIds = [...(room.recentVideoIds || []), current.videoId].slice(-50);
   room.autoplayError = '';
   if (room.currentIndex + 1 < room.queue.length) {
     nextSong(room);
@@ -66,23 +70,31 @@ async function advanceRoom(room, { notify, recommend = getRecommendations, isCur
   room.autoplayLoading = true;
   notify();
   let candidates = [];
-  try { candidates = await (prepared?.song === current ? prepared.promise : recommend(current.videoId)); }
-  catch { /* A visible error is returned below if no manual song arrived. */ }
+  try { candidates = await (prepared?.song === current ? prepared.promise : getRoomRecommendations(room, current, recommend, popular, Boolean(personalize))); }
+  catch { /* Stop quietly if both providers are unavailable. */ }
+  let personalized;
+  if (personalize && room.autoplayRequest === request && isCurrent() && !room.ending && room.autoplay &&
+      room.queue[room.currentIndex] === current && room.currentIndex + 1 >= room.queue.length) {
+    try { personalized = await personalize(room, current, candidates); }
+    catch { /* The usual room recommendation still works without listening history. */ }
+  }
   if (room.autoplayRequest !== request) return;
   room.autoplayRequest = null;
   room.autoplayLoading = false;
-  if (!isCurrent() || !room.autoplay || room.members.size === 0 || room.queue[room.currentIndex] !== current) {
+  if (!isCurrent() || room.ending || !room.autoplay || room.members.size === 0 || room.queue[room.currentIndex] !== current) {
     if (isCurrent()) notify();
     return;
   }
   if (room.currentIndex + 1 >= room.queue.length) {
-    const excluded = new Set([...room.queue.map(song => song.videoId), ...room.recentVideoIds]);
-    const song = chooseRecommendation(room, current, candidates, excluded);
+    const excluded = recommendationExclusions(room, current);
+    const song = personalized && !excluded.has(personalized.videoId)
+      ? personalized : chooseRecommendation(room, current, candidates, excluded);
     if (!song || !addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true })) {
-      room.autoplayError = 'Chưa lấy được bài đề xuất từ YouTube. Bạn có thể thêm bài hoặc bấm Tiếp theo để thử lại.';
+      room.autoplayError = '';
       notify();
       return;
     }
+    rememberRecommendation(room, song);
   }
   nextSong(room);
   notify();

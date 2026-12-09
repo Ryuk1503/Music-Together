@@ -27,8 +27,8 @@ router.get('/accounts', async (req, res) => {
 router.get('/accounts/:userId/profile', async (req, res) => {
   try {
     const { rows } = await pool.query(
-      `SELECT a.username AS display_name, a.is_admin,
-       COALESCE(p.bio,'') AS bio, COALESCE(p.avatar_url,'') AS avatar_url,
+      `SELECT a.id, a.username AS display_name, a.public_id, a.is_admin, a.equipped_badge,
+       COALESCE(p.name_color,'') AS name_color, COALESCE(p.bio,'') AS bio, COALESCE(p.avatar_url,'') AS avatar_url,
        COALESCE(p.cover_url,'') AS cover_url, COALESCE(p.notes,0)::text AS notes
        FROM accounts a LEFT JOIN account_profiles p ON p.id=a.id WHERE a.id=$1`, [req.params.userId]);
     if (!rows[0]) return res.status(404).json({ error: 'Không tìm thấy hồ sơ.' });

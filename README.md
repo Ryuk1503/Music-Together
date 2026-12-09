@@ -1,6 +1,8 @@
-# YouTube Music Together 🎵
+# Music Together 🎵
 
 Ứng dụng nghe nhạc YouTube cùng bạn bè theo phòng, đồng bộ theo thời gian thực.
+
+Web hiện tại: **https://musictogether.alwaysdata.net/** (đổi tài khoản hosting ngày 2026-10-23). Android **0.1.0.2, versionCode 7** đã đóng gói địa chỉ mới; [tải APK](https://musictogether.alwaysdata.net/api/app/download) để cài đè bản cũ. Chữ ký giữ nguyên; bản cũ trỏ URL cũ nên có thể cần tải thủ công. Địa chỉ `r1u205.alwaysdata.net` chỉ phục vụ thông báo chuyển tên miền (HTTP 410), không phục vụ ứng dụng/API hay kết nối phòng. Thông tin triển khai mới nhất ở `MUST READ FIRST/AGENTS.md`.
 
 ## Tính năng
 
@@ -49,6 +51,12 @@ npm run dev
 
 Mở `http://localhost:5173`; backend chạy tại `http://localhost:3001`. Các bảng dữ liệu được khởi tạo khi backend khởi động.
 
-Chi tiết: [phát nhạc nền và triển khai](NATIVE_AUDIO.md), [lịch sử nhạc](MUSIC_HISTORY.md). Dữ liệu cho trò đoán bài hát đã được chuẩn bị; trò chơi chưa triển khai.
+## Build, kiểm thử và deploy
 
-Phiên đăng nhập dùng cookie HttpOnly (Secure khi `NODE_ENV=production`). Đánh giá bảo mật và các giới hạn còn lại: [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+Trong `client/`, `npm run build` xuất vào `client/dist/`. Backend serve `server/public/`, vì vậy phải publish nội dung build vào thư mục này; hoặc build trực tiếp bằng `npm run build -- --outDir ../server/public`. APK hiện tải giao diện từ site, không cần đóng gói lại cho thay đổi web.
+
+Không có script `npm test`; dùng `node --test` với file liên quan, ví dụ `node --test src/routes/admin.test.js` trong `server/`. Test DB cần `TEST_DATABASE_URL` và schema test cô lập; SKIP không phải PASS. UI cần kiểm tra browser bên cạnh build.
+
+Quy trình hiện tại: [deploy và restart](MUST%20READ%20FIRST/AGENTS.md), [kiểm thử](MUST%20READ%20FIRST/WORKING_GUIDELINES.md), [player IFrame và Android](MUST%20READ%20FIRST/PROJECT_ARCHITECTURE.md), [lịch sử nhạc](MUST%20READ%20FIRST/MUSIC_HISTORY.md). `NATIVE_AUDIO.md` lưu pipeline cũ; dữ liệu chuẩn bị game đã bỏ, game chưa triển khai.
+
+Phiên đăng nhập dùng cookie HttpOnly (Secure khi `NODE_ENV=production`). Báo cáo bảo mật lịch sử: [SECURITY_REVIEW.md](MUST%20READ%20FIRST/SECURITY_REVIEW.md).

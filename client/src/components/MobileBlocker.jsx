@@ -1,4 +1,4 @@
-import { Monitor, Smartphone, Music, Download } from 'lucide-react';
+import { Monitor, Smartphone, Download } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 
 export function isMobileDevice() {
@@ -23,7 +23,7 @@ export default function MobileBlocker() {
         </div>
 
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-500/10 border border-primary-500/20 text-xs font-semibold text-primary-400 uppercase tracking-wider mb-4">
-          <Music size={13} /> YTM Together
+          <img src="/music-together-logo.png" alt="" className="w-5 h-5 rounded-md" /> Music Together
         </div>
 
         <h1 className="text-xl sm:text-2xl font-bold text-white mb-3 leading-snug">
@@ -39,7 +39,7 @@ export default function MobileBlocker() {
         </p>
 
         <a
-          href="https://github.com/Ryuk1503/Youtube-Music-Together/raw/main/YTM-Together.apk"
+          href="https://github.com/Ryuk1503/Music-Together/raw/main/YTM-Together.apk"
           className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-primary-600 hover:bg-primary-500 text-white text-sm font-semibold shadow-lg shadow-primary-600/25 transition transform hover:-translate-y-0.5 active:translate-y-0"
         >
           <Download size={16} /> Tải APK

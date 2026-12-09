@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Sparkles, Download, X, AlertCircle } from 'lucide-react';
 import api from '../api';
@@ -11,6 +11,15 @@ export default function AppUpdateChecker() {
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const [stalled, setStalled] = useState(false);
+  const downloadListeners = useRef([]);
+  const progressTimer = useRef(null);
+  const clearDownloadListeners = () => {
+    clearTimeout(progressTimer.current);
+    downloadListeners.current.forEach(listener => listener.remove());
+    downloadListeners.current = [];
+  };
+  useEffect(() => () => clearDownloadListeners(), []);
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
@@ -51,21 +60,33 @@ export default function AppUpdateChecker() {
     setDownloading(true);
     setProgress(0);
     setError('');
+    setStalled(false);
+    clearDownloadListeners();
+    const watchProgress = () => {
+      clearTimeout(progressTimer.current);
+      progressTimer.current = setTimeout(() => setStalled(true), 25000);
+    };
 
     try {
-      await AppUpdate.addListener('downloadProgress', (data) => {
+      downloadListeners.current.push(await AppUpdate.addListener('downloadProgress', (data) => {
+        setStalled(false);
+        watchProgress();
         if (data.percent != null) {
           setProgress(data.percent);
         }
-      });
+        if (data.status === 'completed' || data.percent >= 100) clearTimeout(progressTimer.current);
+      }));
 
-      await AppUpdate.addListener('downloadError', (data) => {
+      downloadListeners.current.push(await AppUpdate.addListener('downloadError', (data) => {
         setError(data.error || 'Có lỗi xảy ra khi tải.');
         setDownloading(false);
-      });
+        clearDownloadListeners();
+      }));
 
-      await AppUpdate.downloadAndInstall({ url: updateInfo.apkUrl });
+      watchProgress();
+      await AppUpdate.downloadAndInstall({ url: new URL('/api/app/download', window.location.origin).href });
     } catch (err) {
+      clearDownloadListeners();
       setError(err?.message || 'Không thể bắt đầu tải bản cập nhật.');
       setDownloading(false);
     }
@@ -74,7 +95,7 @@ export default function AppUpdateChecker() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fadeIn">
       <div className="relative w-full max-w-sm rounded-2xl border-2 border-dark-500 bg-dark-800 p-6 shadow-2xl text-dark-100">
-        {!downloading && (
+        {(!downloading || stalled || progress >= 100) && (
           <button
             onClick={() => setDismissed(true)}
             className="absolute top-4 right-4 p-1.5 text-dark-300 hover:text-white hover:bg-dark-700 rounded-lg transition"
@@ -110,6 +131,13 @@ export default function AppUpdateChecker() {
           <div className="mb-4 flex items-center gap-2 text-xs text-red-400 bg-red-500/10 p-2.5 rounded-lg border border-red-500/20">
             <AlertCircle size={15} className="flex-shrink-0" />
             <span>{error}</span>
+          </div>
+        )}
+
+        {(stalled || error) && (
+          <div className="mb-4 text-xs text-dark-200 space-y-2">
+            {stalled && <p>Chưa nhận được tiến độ tải trong 25 giây. Bạn có thể tải APK trực tiếp rồi mở file để cài đặt.</p>}
+            <a href={updateInfo.apkUrl} target="_blank" rel="noreferrer" className="text-primary-400 underline">Tải APK trực tiếp</a>
           </div>
         )}
 

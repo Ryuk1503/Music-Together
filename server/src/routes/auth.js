@@ -14,7 +14,7 @@ router.post('/register',limitAuth,wrap(async(req,res)=>{
  try{
   await db.query('BEGIN');
   await db.query('SELECT pg_advisory_xact_lock(73120412)');
-  const publicId=(await db.query("SELECT 'ytmt-' || lpad(n::text,GREATEST(2,length(n::text)),'0') AS id FROM nextval('account_public_id_seq') n")).rows[0].id;
+  const publicId=(await db.query("SELECT 'together' || lpad(n::text,GREATEST(2,length(n::text)),'0') AS id FROM nextval('account_public_id_seq') n")).rows[0].id;
   const {rows}=await db.query('INSERT INTO accounts(id,username,name_key,password_hash,public_id) VALUES($1,$2,$3,$4,$5) RETURNING *',[randomUUID(),username.trim(),key(username.trim()),hash,publicId]);
   const account=rows[0];
   await db.query('INSERT INTO account_profiles(id,display_name) VALUES($1,$2)',[account.id,account.username]);

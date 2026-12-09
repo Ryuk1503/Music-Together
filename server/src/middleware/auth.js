@@ -3,7 +3,7 @@ const { pool } = require('../config/db');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const cookieName = () => process.env.NODE_ENV === 'production' ? '__Host-ytm_session' : 'ytm_session';
 const cookieOptions = () => ({ httpOnly:true, secure:process.env.NODE_ENV === 'production', sameSite:'lax', path:'/', maxAge:7*24*3600*1000 });
-const publicUser = row => ({id:row.id,username:row.username,publicId:row.public_id,isAdmin:row.is_admin,hasPassword:true});
+const publicUser = row => ({id:row.id,username:row.username,publicId:row.public_id,isAdmin:row.is_admin,equippedBadge:row.equipped_badge || null,hasPassword:true});
 function allowedOrigin(origin) {
   if (!origin) return false;
   const allowed = [process.env.APP_URL, process.env.RENDER_EXTERNAL_URL].filter(Boolean).map(value=>new URL(value).origin);
@@ -11,6 +11,7 @@ function allowedOrigin(origin) {
   return allowed.includes(origin);
 }
 function allowedSocketRequest(headers) {
+  if (String(headers.host || '').split(':')[0].toLowerCase() === 'r1u205.alwaysdata.net') return false;
   // Same-origin polling GETs omit Origin; browsers still send Fetch Metadata.
   return headers.origin ? allowedOrigin(headers.origin) : headers['sec-fetch-site'] === 'same-origin';
 }
@@ -26,7 +27,7 @@ function sessionToken(headers) {
 }
 async function resolveSession(headers) {
   const token=sessionToken(headers);if(!token)return null;
-  const {rows}=await pool.query(`SELECT a.*,s.token_hash,s.expires_at FROM account_sessions s JOIN accounts a ON a.id=s.account_id WHERE s.token_hash=$1 AND s.expires_at>now()`,[digest(token)]);
+  const {rows}=await pool.query(`SELECT a.*,COALESCE(p.name_color,'') AS name_color,s.token_hash,s.expires_at FROM account_sessions s JOIN accounts a ON a.id=s.account_id LEFT JOIN account_profiles p ON p.id=a.id WHERE s.token_hash=$1 AND s.expires_at>now()`,[digest(token)]);
   return rows[0]||null;
 }
 async function createSession(db,id) {

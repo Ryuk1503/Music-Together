@@ -1,4 +1,5 @@
 import { X, Crown, User, Ban, ShieldOff, ArrowRightLeft, UserX } from 'lucide-react';
+import BadgeIcon from './BadgeIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import MemberProfileCard from './MemberProfileCard';
 
@@ -62,7 +63,8 @@ export default function MemberList({ roomId, members, hostId, restricted, isHost
           const isMemberHost = String(member.userId) === String(hostId);
           const isSelf = String(member.userId) === String(currentUserId);
           const isMemberRestricted = restricted?.includes(String(member.userId));
-          const hasActions = isHost && !isSelf && !isMemberHost;
+          const canModerate = isHost && !isSelf && !isMemberHost;
+          const hasActions = canModerate;
 
           return (
             <div
@@ -87,26 +89,27 @@ export default function MemberList({ roomId, members, hostId, restricted, isHost
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-sm text-white font-medium truncate">
+                    <span className="text-sm text-white font-medium truncate" style={{ color: member.nameColor || undefined }}>
                       {member.username}
                     </span>
                     {isMemberHost && <Crown size={12} className="text-yellow-400 flex-shrink-0" />}
+                    <BadgeIcon badge={member.equippedBadge} size={16} />
                     {isMemberRestricted && <Ban size={12} className="text-red-400 flex-shrink-0" />}
                   </div>
                 </div>
               </button>
 
-              {isHost && !isSelf && !isMemberHost && (
+              {hasActions && (
                 <div
                   className={`absolute right-0 top-0 bottom-0 flex items-center pr-2 pl-8 bg-gradient-to-l from-dark-600 via-dark-600/95 to-transparent transition-opacity duration-150 ${
                     mobileActiveUserId === member.userId
                       ? 'opacity-100 pointer-events-auto'
-                      : 'opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto'
+                      : 'opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
                   }`}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div className="flex items-center gap-1">
-                    <button
+                    {canModerate && <><button
                       onClick={() => onRestrict(member.userId)}
                       className={`w-7 h-7 flex items-center justify-center rounded-md transition ${
                         isMemberRestricted
@@ -130,7 +133,7 @@ export default function MemberList({ roomId, members, hostId, restricted, isHost
                       title="Đuổi"
                     >
                       <UserX size={14} />
-                    </button>
+                    </button></>}
                   </div>
                 </div>
               )}

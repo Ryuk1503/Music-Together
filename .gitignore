@@ -2,5 +2,9 @@ node_modules/
 dist/
 server/public/
 .env
+.env.*
+!.env.example
+server/.env.bot
 *.log
 .deploy-local/
+.gemini-scratch/

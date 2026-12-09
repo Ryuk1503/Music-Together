@@ -25,7 +25,7 @@ public class MusicService extends Service {
     interface ControlListener { void onControl(String action, long position); }
     static volatile ControlListener controlListener;
     private MediaSession mediaSession;
-    private String title = "YouTube Music Together";
+    private String title = "Music Together";
     private String artist = "";
     private boolean playing;
     private boolean canNavigate;
@@ -45,7 +45,7 @@ public class MusicService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
-        mediaSession = new MediaSession(this, "YTM Together");
+        mediaSession = new MediaSession(this, "Music Together");
         mediaSession.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { dispatchControl("play", 0); }
             @Override public void onPause() { dispatchControl("pause", 0); }

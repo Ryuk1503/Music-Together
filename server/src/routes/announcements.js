@@ -3,17 +3,22 @@ const { pool } = require('../config/db');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
 
 const router = express.Router();
+router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 
 router.get('/', authenticateToken, async (req, res) => {
   try {
     const userCreatedAt = req.account?.created_at || new Date(0);
     const { rows } = await pool.query(
-      `SELECT id, title, content, sender, category, include_future_users, created_at 
-       FROM system_announcements 
-       WHERE include_future_users = true OR created_at >= $1
-       ORDER BY created_at DESC, id DESC 
-       LIMIT 50`,
-      [userCreatedAt]
+      `SELECT * FROM (
+         SELECT id::text, title, content, sender, category, include_future_users, created_at,
+           created_at AS received_at, NULL::text AS author
+         FROM system_announcements WHERE include_future_users = true OR created_at >= $1
+         UNION ALL
+         SELECT 'timebox:' || id::text, title, content, sender, 'timebox', false, created_at,
+           deliver_at AS received_at, author
+         FROM timebox_letters WHERE recipient_id=$2 AND deliver_at<=now()
+       ) mail ORDER BY received_at DESC, id DESC LIMIT 50`,
+      [userCreatedAt, req.account.id]
     );
     res.json({ announcements: rows });
   } catch (err) {

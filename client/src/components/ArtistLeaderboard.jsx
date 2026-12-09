@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { Crown } from 'lucide-react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
+import { Capacitor } from '@capacitor/core';
 
 export default function ArtistLeaderboard({ socket }) {
   const { user } = useAuth();
@@ -71,8 +73,14 @@ export default function ArtistLeaderboard({ socket }) {
       {status === 'error' && <p role="status" className="text-dark-200 text-sm mt-4">Chưa tải được bảng xếp hạng. Hãy tải lại trang để thử lại.</p>}
       {status === 'ready' && (artists.length ? <ol className="mt-4 divide-y divide-dark-500">
         {artists.map((artist, index) => <li key={artist.key} className="flex items-center gap-3 py-3">
-          <span className="text-primary-400 font-semibold w-6 shrink-0">{index + 1}</span>
-          <span className="text-white flex-1 min-w-0 break-words">{artist.name}</span>
+          <span className="relative text-center text-primary-400 font-semibold w-6 shrink-0">
+            {index === 0 && <Crown size={18} aria-label="Nghệ sĩ hạng nhất" className="absolute -top-4 left-1/2 -translate-x-1/2 text-yellow-400" />}
+            {index + 1}
+          </span>
+          <div className="flex-1 min-w-0 break-words">
+            <span className="text-white">{artist.name}</span>
+            {artist.topSong && <>{' '}<span className={`text-xs text-dark-200 ${Capacitor.isNativePlatform() ? 'block' : ''}`}>với {artist.topSong.title} ({artist.topSong.playCount} lượt nghe)</span></>}
+          </div>
           <span className="text-dark-100 tabular-nums text-sm shrink-0">{duration(artist.elapsedMs)}</span>
         </li>)}
       </ol> : <p className="text-dark-200 text-sm mt-4">Hiện chưa có dữ liệu để xếp hạng.</p>)}

@@ -1,9 +1,9 @@
 {
   "appId": "com.ytmtogether.app",
-  "appName": "YTM Together",
+  "appName": "Music Together",
   "webDir": "../server/public",
   "server": {
-    "url": "https://r1u205.alwaysdata.net",
+    "url": "https://musictogether.alwaysdata.net",
     "cleartext": true
   }
 }

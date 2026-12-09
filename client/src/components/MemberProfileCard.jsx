@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Crown, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import BadgeIcon from './BadgeIcon';
 import api from '../api';
 import { useSocket } from '../context/SocketContext';
 
@@ -16,7 +17,15 @@ export default function MemberProfileCard({ roomId, profileUrl, member, anchor, 
       if (userId === member.userId) setProfile(current => current ? { ...current, notes } : current);
     };
     socket?.on('notes:updated', update);
-    return () => socket?.off('notes:updated', update);
+    const updateBadge = ({ userId, equippedBadge }) => {
+      if (userId === member.userId) setProfile(current => current ? { ...current, equipped_badge: equippedBadge } : current);
+    };
+    socket?.on('account:badgeUpdated', updateBadge);
+    const updateNameColor = ({ userId, nameColor }) => {
+      if (String(userId) === String(member.userId)) setProfile(current => current ? { ...current, name_color: nameColor } : current);
+    };
+    socket?.on('account:nameColorUpdated', updateNameColor);
+    return () => { socket?.off('notes:updated', update); socket?.off('account:badgeUpdated', updateBadge); socket?.off('account:nameColorUpdated', updateNameColor); };
   }, [socket, member.userId]);
   const fetchUrl = profileUrl || `/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(member.userId)}/profile`;
   useEffect(() => {
@@ -43,11 +52,12 @@ export default function MemberProfileCard({ roomId, profileUrl, member, anchor, 
       <button onClick={onClose} aria-label="Đóng hồ sơ" className="absolute right-2 top-2 rounded-lg bg-black/60 p-1.5 text-white hover:bg-dark-500"><X size={18} /></button>
     </div>
     <div className="px-5 pb-6">
-      <div className="relative -mt-7 flex items-end gap-4">
-        <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-full border-4 border-white bg-primary-600 text-4xl font-medium text-white">
+      <div className="relative flex items-start gap-4">
+        <div className="-mt-7 flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-full border-4 border-white bg-primary-600 text-4xl font-medium text-white">
           {profile?.avatar_url && !avatarFailed ? <img src={profile.avatar_url} onError={() => setAvatarFailed(true)} alt={`Ảnh đại diện ${name}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : name.slice(0, 1).toUpperCase()}
         </div>
-        <div className="min-w-0 pb-1"><h3 className="break-words text-lg font-bold text-white">{name} {profile?.is_admin && <Crown aria-label="Quản trị viên" size={18} className="inline-block align-middle text-amber-300 fill-amber-300/20" />}</h3>
+        <div className="min-w-0 pt-5 pb-1"><h3 className="break-words text-lg font-bold text-white"><span style={{ color: profile?.name_color || undefined }}>{name}</span> <BadgeIcon badge={profile?.equipped_badge} isAdmin={profile?.is_admin} /></h3>
+          {profile?.public_id && <p className="mt-1 break-all text-xs text-dark-200">{profile.public_id}</p>}
           {profile && <div className="mt-2 inline-flex items-center gap-1 rounded-full border border-amber-400/20 bg-amber-400/10 px-3 py-1 text-sm font-semibold text-amber-300"><span aria-hidden="true">♪</span> {new Intl.NumberFormat('vi-VN').format(BigInt(profile.notes))} Notes</div>}
         </div>
       </div>

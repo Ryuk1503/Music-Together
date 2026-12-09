@@ -43,13 +43,37 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
   const { user } = useAuth();
   const [announcements, setAnnouncements] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
-  const [activeTab, setActiveTab] = useState('all'); // 'all' | 'update' | 'general'
+  const [activeTab, setActiveTab] = useState('all'); // 'all' | 'update' | 'general' | 'timebox'
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [mobileView, setMobileView] = useState('list'); // 'list' | 'detail'
   const [mobileActiveId, setMobileActiveId] = useState(null);
   const longPressTimerRef = useRef(null);
   const isLongPressRef = useRef(false);
+  const filterRef = useRef(null);
+  const filterDragRef = useRef(null);
+  const filterDraggedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const filters = filterRef.current;
+    const wheel = e => {
+      if (e.ctrlKey || !filters || filters.scrollWidth <= filters.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const amount = delta * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? filters.clientWidth : 1);
+      if ((amount > 0 && filters.scrollLeft < filters.scrollWidth - filters.clientWidth)
+        || (amount < 0 && filters.scrollLeft > 0)) {
+        e.preventDefault();
+        filters.scrollLeft += amount;
+      }
+    };
+    filters?.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      filters?.removeEventListener('wheel', wheel);
+      filterDragRef.current = null;
+      filterDraggedRef.current = false;
+    };
+  }, [isOpen]);
 
   const handlePointerDown = (id) => (e) => {
     if (e.pointerType === 'mouse') return;
@@ -82,15 +106,17 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
   // Fetch announcements when opened
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
     setLoading(true);
     setError('');
-    api.get('/announcements')
+    const load = () => api.get('/announcements')
       .then(({ data }) => {
+        if (!active) return;
         let list = data.announcements || [];
-        if (!user?.isAdmin) {
+        {
           try {
-            const dismissed = JSON.parse(localStorage.getItem('ytm_dismissed_announcements') || '[]');
-            list = list.filter(a => !dismissed.includes(a.id));
+            const dismissed = JSON.parse(localStorage.getItem(`ytm_dismissed_announcements:${user?.id}`) || '[]');
+            list = list.filter(a => !dismissed.includes(String(a.id)));
           } catch (e) {}
         }
         setAnnouncements(list);
@@ -100,12 +126,19 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
         }
       })
       .catch(() => {
+        if (!active) return;
         setError('Chưa tải được danh sách thư.');
       })
       .finally(() => {
-        setLoading(false);
+        if (active) setLoading(false);
       });
-  }, [isOpen, onReadLatest, user?.isAdmin]);
+    load();
+    const visible = () => { if (document.visibilityState === 'visible') load(); };
+    const timer = setInterval(visible, 30000);
+    socket?.on('connect', load);
+    document.addEventListener('visibilitychange', visible);
+    return () => { active = false; clearInterval(timer); socket?.off('connect', load); document.removeEventListener('visibilitychange', visible); };
+  }, [isOpen, onReadLatest, user?.id, socket]);
 
   // Listen for real-time announcements
   useEffect(() => {
@@ -129,13 +162,13 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
   }, [socket, isOpen, onReadLatest]);
 
   const handleDeleteAnnouncement = async (id) => {
-    if (!user?.isAdmin) {
+    if (!user?.isAdmin || String(id).startsWith('timebox:')) {
       if (!window.confirm('Bạn có muốn xóa thư này khỏi hòm thư của bạn?')) return;
       try {
-        const dismissed = JSON.parse(localStorage.getItem('ytm_dismissed_announcements') || '[]');
-        if (!dismissed.includes(id)) {
-          dismissed.push(id);
-          localStorage.setItem('ytm_dismissed_announcements', JSON.stringify(dismissed));
+        const dismissed = JSON.parse(localStorage.getItem(`ytm_dismissed_announcements:${user?.id}`) || '[]');
+        if (!dismissed.includes(String(id))) {
+          dismissed.push(String(id));
+          localStorage.setItem(`ytm_dismissed_announcements:${user?.id}`, JSON.stringify(dismissed));
         }
         setAnnouncements(prev => prev.filter(a => a.id !== id));
         if (selectedId === id) setSelectedId(null);
@@ -165,7 +198,8 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
 
   const filteredAnnouncements = announcements.filter(item => {
     if (activeTab === 'update') return item.category === 'update';
-    if (activeTab === 'general') return item.category !== 'update';
+    if (activeTab === 'general') return item.category !== 'update' && item.category !== 'timebox';
+    if (activeTab === 'timebox') return item.category === 'timebox';
     return true;
   });
 
@@ -201,7 +235,31 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
           
           {/* Left Column: Danh sách thư theo từng dòng */}
           <div className={`w-full md:w-80 border-r-2 border-dark-500 flex flex-col bg-dark-850/50 flex-shrink-0 ${mobileView === 'detail' ? 'hidden md:flex' : 'flex'}`}>
-            <div className="px-2.5 py-2 border-b border-dark-600 flex items-center justify-between gap-1 text-xs bg-dark-900/40">
+            <div ref={filterRef}
+              onPointerDown={e => {
+                if (e.pointerType !== 'mouse' || e.button !== 0) return;
+                filterDraggedRef.current = false;
+                filterDragRef.current = { x: e.clientX, scrollLeft: e.currentTarget.scrollLeft };
+              }}
+              onPointerMove={e => {
+                const drag = filterDragRef.current;
+                if (!drag) return;
+                const distance = e.clientX - drag.x;
+                if (!filterDraggedRef.current && Math.abs(distance) < 5) return;
+                filterDraggedRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                e.currentTarget.scrollLeft = drag.scrollLeft - distance;
+              }}
+              onPointerUp={() => { filterDragRef.current = null; }}
+              onPointerCancel={() => { filterDragRef.current = null; filterDraggedRef.current = false; }}
+              onPointerLeave={() => { if (!filterDraggedRef.current) filterDragRef.current = null; }}
+              onClickCapture={e => {
+                if (!filterDraggedRef.current) return;
+                e.preventDefault();
+                e.stopPropagation();
+                filterDraggedRef.current = false;
+              }}
+              className="mailbox-filters px-2.5 py-2 border-b border-dark-600 flex items-center gap-1 text-xs bg-dark-900/40 overflow-x-auto shrink-0 select-none cursor-grab active:cursor-grabbing">
               <button
                 type="button"
                 onClick={() => {
@@ -210,7 +268,7 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
                     setSelectedId(announcements[0].id);
                   }
                 }}
-                className={`flex-1 py-1 px-1.5 rounded-lg text-center font-medium transition ${
+                className={`shrink-0 whitespace-nowrap py-1 px-3 rounded-lg text-center font-medium transition ${
                   activeTab === 'all'
                     ? 'bg-primary-600/30 text-primary-300 font-semibold shadow-sm'
                     : 'text-dark-300 hover:text-white hover:bg-dark-700/50'
@@ -227,7 +285,7 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
                     setSelectedId(list[0].id);
                   }
                 }}
-                className={`flex-1 py-1 px-1.5 rounded-lg text-center font-medium transition ${
+                className={`shrink-0 whitespace-nowrap py-1 px-3 rounded-lg text-center font-medium transition ${
                   activeTab === 'update'
                     ? 'bg-primary-600/30 text-primary-300 font-semibold shadow-sm'
                     : 'text-dark-300 hover:text-white hover:bg-dark-700/50'
@@ -239,18 +297,33 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
                 type="button"
                 onClick={() => {
                   setActiveTab('general');
-                  const list = announcements.filter(a => a.category !== 'update');
+                  const list = announcements.filter(a => a.category !== 'update' && a.category !== 'timebox');
                   if (list.length > 0 && !list.some(a => a.id === selectedId)) {
                     setSelectedId(list[0].id);
                   }
                 }}
-                className={`flex-1 py-1 px-1.5 rounded-lg text-center font-medium transition ${
+                className={`shrink-0 whitespace-nowrap py-1 px-3 rounded-lg text-center font-medium transition ${
                   activeTab === 'general'
                     ? 'bg-primary-600/30 text-primary-300 font-semibold shadow-sm'
                     : 'text-dark-300 hover:text-white hover:bg-dark-700/50'
                 }`}
               >
-                Thông báo ({announcements.filter(a => a.category !== 'update').length})
+                Thông báo ({announcements.filter(a => a.category !== 'update' && a.category !== 'timebox').length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('timebox');
+                  const list = announcements.filter(a => a.category === 'timebox');
+                  if (list.length > 0 && !list.some(a => a.id === selectedId)) setSelectedId(list[0].id);
+                }}
+                className={`shrink-0 whitespace-nowrap py-1 px-3 rounded-lg text-center font-medium transition ${
+                  activeTab === 'timebox'
+                    ? 'bg-primary-600/30 text-primary-300 font-semibold shadow-sm'
+                    : 'text-dark-300 hover:text-white hover:bg-dark-700/50'
+                }`}
+              >
+                Riêng tư ({announcements.filter(a => a.category === 'timebox').length})
               </button>
             </div>
 
@@ -293,11 +366,11 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
                           </span>
                         ) : (
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-dark-700 text-dark-300 border border-dark-600">
-                            Thông báo
+                            {item.category === 'timebox' ? 'Hộp thời gian' : 'Thông báo'}
                           </span>
                         )}
                         <span className="text-[11px] text-dark-300">
-                          {formatTime(item.created_at)}
+                          {formatTime(item.received_at || item.created_at)}
                         </span>
                       </div>
                     </div>
@@ -361,15 +434,20 @@ export default function MailboxModal({ isOpen, onClose, onReadLatest }) {
                       </span>
                     ) : (
                       <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-dark-700 text-dark-200 border border-dark-600">
-                        Thông báo
+                        {selected.category === 'timebox' ? 'Hộp thời gian' : 'Thông báo'}
                       </span>
                     )}
                     <span className="flex items-center gap-1.5 text-dark-300">
                       <Calendar size={14} className="text-dark-300" />
-                      {formatTime(selected.created_at)}
+                      {formatTime(selected.received_at || selected.created_at)}
                     </span>
                   </div>
 
+                  {selected.category === 'timebox' && <div className="mb-5 text-xs text-dark-200 space-y-1">
+                    <p>Từ: {selected.author}</p>
+                    <p>Ngày viết: {formatTime(selected.created_at)}</p>
+                    <p>Ngày nhận: {formatTime(selected.received_at)}</p>
+                  </div>}
                   <div className="text-sm sm:text-base text-dark-100 whitespace-pre-wrap leading-relaxed font-normal">
                     {renderFormattedContent(selected.content)}
                   </div>

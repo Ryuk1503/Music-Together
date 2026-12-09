@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import api from '../api';
 import { useSocket } from '../context/SocketContext';
+import useAccountRefresh from './useAccountRefresh';
 
 export function useShopData(path) {
   const socket = useSocket();
@@ -8,6 +9,7 @@ export function useShopData(path) {
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const reload = useCallback(() => setVersion(value => value + 1), []);
+  useAccountRefresh(reload);
   useEffect(() => {
     const controller = new AbortController();
     setError('');

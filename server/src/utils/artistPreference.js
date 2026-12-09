@@ -22,22 +22,51 @@ function rememberArtist(room, song) {
 
 function chooseRecommendation(room, current, candidates, excluded, random = Math.random) {
   const currentArtist = artistKey(current);
+  if (!currentArtist) return candidates.find(song => song.databaseFallback && !excluded.has(song.videoId));
   const currentGroup = [];
-  const sessionGroup = [];
-  const otherGroup = [];
   const seen = new Set(excluded);
   for (const song of candidates) {
     if (seen.has(song.videoId)) continue;
     seen.add(song.videoId);
     const artist = artistKey(song);
     if (artist && artist === currentArtist) currentGroup.push(song);
-    else if (artist && room.sessionArtists?.has(artist)) sessionGroup.push(song);
-    else otherGroup.push(song);
   }
-  // Disjoint groups prevent the current artist from getting two chances.
-  const groups = [currentGroup, sessionGroup].filter(group => group.length);
-  const group = groups.length ? groups[Math.floor(random() * groups.length)] : otherGroup;
-  return group.length ? group[Math.floor(random() * group.length)] : undefined;
+  return currentGroup.length ? currentGroup[Math.floor(random() * currentGroup.length)]
+    : candidates.find(song => song.databaseFallback && !excluded.has(song.videoId));
 }
 
-module.exports = { artistKey, rememberArtist, chooseRecommendation };
+function recommendationExclusions(room, current) {
+  const history = room.recentVideoIds || [];
+  const recent = history.at(-1) === current.videoId ? history.slice(-3) : [...history.slice(-2), current.videoId];
+  return new Set([...recent, ...(room.blockedVideoIds || []), ...room.queue.slice(room.currentIndex + 1).map(song => song.videoId)]);
+}
+
+async function getPopularSong(excluded, used, database = require('../config/db').pool) {
+  const { rows } = await database.query(`
+    SELECT s.video_id AS "videoId", s.raw_title AS title, s.artist AS author
+    FROM music_songs s JOIN music_song_stats stats USING (video_id)
+    WHERE stats.play_count > 0 AND NOT (s.video_id = ANY($1::text[]))
+    ORDER BY (s.video_id = ANY($2::text[])), stats.play_count DESC, s.video_id
+    LIMIT 1`, [[...excluded], used]);
+  const song = rows[0];
+  return song ? { ...song, thumbnail: `https://i.ytimg.com/vi/${song.videoId}/hqdefault.jpg`, databaseFallback: true } : undefined;
+}
+
+async function getRoomRecommendations(room, current, recommend, popular = getPopularSong, includeAll = false) {
+  let candidates = [];
+  try { candidates = await recommend(current.videoId); } catch { /* Try the local catalog. */ }
+  const excluded = recommendationExclusions(room, current);
+  if (chooseRecommendation(room, current, candidates, excluded)) return candidates;
+  let song;
+  try { song = await popular(excluded, room.fallbackVideoIds || []); }
+  catch (error) { if (!includeAll) throw error; }
+  return [...(includeAll ? candidates : []), ...(song ? [song] : [])];
+}
+
+function rememberRecommendation(room, song) {
+  if (!song.databaseFallback) return;
+  if (room.fallbackVideoIds?.includes(song.videoId)) room.fallbackVideoIds = [];
+  room.fallbackVideoIds = [...(room.fallbackVideoIds || []), song.videoId];
+}
+
+module.exports = { artistKey, rememberArtist, chooseRecommendation, recommendationExclusions, getPopularSong, getRoomRecommendations, rememberRecommendation };

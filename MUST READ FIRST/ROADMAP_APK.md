@@ -2,6 +2,8 @@
 
 Tài liệu này theo dõi toàn bộ tiến trình đóng gói và phát triển ứng dụng di động Android (file `.apk`) cho **YouTube Music Together** bằng nền tảng Capacitor.
 
+**Phát hành mới nhất 2026-10-23:** Music Together **0.1.0.2 / versionCode 7**, URL đóng gói `https://musictogether.alwaysdata.net`. User đã duyệt giữ nguyên modal: “Đã có bản cập nhật mới!”, dòng phiên bản lấy bản thực tế đang cài, changelog `Bản cập nhật v0.1.0.2:\n- Chuyển sang địa chỉ musictogether.alwaysdata.net.`, nút Để sau/Cập nhật ngay. Vite + cap sync + Gradle assembleDebug thành công; manifest/version/URL APK đúng, chữ ký khớp bản 6. APK root đã push GitHub commit `92b70ef`, file server `/home/musictogether/apps/YTM-Together.apk` và route phiên bản đã upload SHA256 khớp. Không chạy emulator/UI/test chức năng; user tự cài trên điện thoại. Các phiên bản và trạng thái bên dưới là lịch sử. APK cũ dùng URL cũ, có thể cần tải thủ công từ `/api/app/download` trên domain mới để cài đè.
+
 ---
 
 ## Phân công trách nhiệm

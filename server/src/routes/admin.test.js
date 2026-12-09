@@ -46,7 +46,20 @@ test('admin routes: 401 anonymous, 403 non-admin, accounts with notes, room hist
     assert.equal((await call('/admin/accounts')).status, 401);
     assert.equal((await call('/admin/accounts', null, plain.cookie)).status, 403);
     assert.equal((await call('/admin/room-history', null, plain.cookie)).status, 403);
+    const profilePath = `/admin/accounts/${plain.data.user.id}/profile`;
+    assert.equal((await call(profilePath)).status, 401);
+    assert.equal((await call(profilePath, null, plain.cookie)).status, 403);
     await db.query('UPDATE accounts SET is_admin=true WHERE id=$1', [boss.data.user.id]);
+    await db.query("UPDATE accounts SET equipped_badge='badge-whale' WHERE id=$1", [plain.data.user.id]);
+    const profile = await call(profilePath, null, boss.cookie);
+    assert.equal(profile.status, 200);
+    assert.deepEqual(profile.data.profile, {
+      id: plain.data.user.id, display_name: 'Plain', public_id: plain.data.user.publicId,
+      is_admin: false, equipped_badge: 'badge-whale', bio: '', avatar_url: '', cover_url: '', notes: '0',
+    });
+    await db.query('UPDATE accounts SET equipped_badge=NULL WHERE id=$1', [plain.data.user.id]);
+    assert.equal((await call(profilePath, null, boss.cookie)).data.profile.equipped_badge, null);
+    assert.equal((await call('/admin/accounts/00000000-0000-4000-8000-000000000000/profile', null, boss.cookie)).status, 404);
     const accounts = await call('/admin/accounts', null, boss.cookie);
     assert.equal(accounts.status, 200);
     assert.equal(accounts.data.total, 2);

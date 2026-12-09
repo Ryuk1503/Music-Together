@@ -32,6 +32,7 @@ function createRoom({ name, password, host }) {
     listenedMs: 0,
     listeningUpdatedAt: Date.now(),
     autoplay: true,
+    playbackMode: 'off',
     autoplayLoading: false,
     autoplayError: '',
     recentVideoIds: [],
@@ -59,6 +60,7 @@ function getAllRooms() {
       name: room.name,
       hasPassword: !!room.password,
       memberCount: room.members.size,
+      listeningTime: getListeningTime(room),
       currentSong: room.currentIndex >= 0 ? room.queue[room.currentIndex] : null,
       createdAt: room.createdAt,
     });
@@ -75,7 +77,7 @@ function joinRoom(roomId, socketId, user) {
     clearTimeout(room.emptyRoomTimer);
     room.emptyRoomTimer = null;
   }
-  room.members.set(socketId, { userId: user.userId, username: user.username });
+  room.members.set(socketId, { userId: user.userId, username: user.username, equippedBadge: user.equippedBadge || null, nameColor: user.nameColor || '' });
   room.participants.set(String(user.userId), user.username);
   if (String(room.hostId) === String(user.userId) && !room.members.has(room.hostSocketId)) {
     clearTimeout(room.hostReconnectTimer);
@@ -178,6 +180,7 @@ function getPlaybackState(room) {
     currentTime,
     queue: room.queue,
     autoplay: room.autoplay,
+    playbackMode: room.playbackMode || 'off',
     autoplayLoading: room.autoplayLoading,
     autoplayError: room.autoplayError,
     listeningTime: getListeningTime(room),
@@ -199,7 +202,10 @@ function addToQueue(room, song, userId) {
   }
   if (room.queue.length >= MAX_QUEUE_SIZE) return null;
   if (userId && room.restricted.has(String(userId))) return 'restricted';
-  room.queue.push(song);
+  if (room.playbackMode === 'shuffle') {
+    const first = room.currentIndex + 1;
+    room.queue.splice(first + Math.floor(Math.random() * (room.queue.length - first + 1)), 0, song);
+  } else room.queue.push(song);
   if (userId != null && !song.recommended) {
     room.memberAdditions ||= new Map();
     const member = room.memberAdditions.get(String(userId)) || { name: song.addedBy || 'Thành viên', count: 0 };
@@ -249,6 +255,21 @@ function toggleAutoplay(room) {
   return room.autoplay;
 }
 
+function cyclePlaybackMode(room, targetMode) {
+  if (targetMode !== undefined && !['off', 'repeat', 'shuffle'].includes(targetMode)) return null;
+  const previous = room.playbackMode;
+  room.playbackMode = targetMode ?? (room.playbackMode === 'repeat' ? 'shuffle' : room.playbackMode === 'shuffle' ? 'off' : 'repeat');
+  if (room.playbackMode === 'shuffle' && previous !== 'shuffle') {
+    const first = room.currentIndex + 1;
+    for (let i = room.queue.length - 1; i > first; i--) {
+      const j = first + Math.floor(Math.random() * (i - first + 1));
+      [room.queue[i], room.queue[j]] = [room.queue[j], room.queue[i]];
+    }
+  }
+  changed();
+  return room.playbackMode;
+}
+
 function moveInQueue(room, fromIndex, toIndex) {
   // Can only move upcoming songs (after currentIndex)
   if (fromIndex <= room.currentIndex || toIndex <= room.currentIndex) return null;
@@ -276,6 +297,7 @@ module.exports = {
   removeFromQueue,
   nextSong,
   toggleAutoplay,
+  cyclePlaybackMode,
   moveInQueue,
   kickMember,
   restrictMember,
@@ -347,9 +369,12 @@ function serializeRoom(room) {
     isPlaying: room.isPlaying,
     currentTime: room.currentTime,
     lastSyncedAt: room.lastSyncedAt,
+    historyPlaybackId: room.historyPlayback?.song === room.queue[room.currentIndex] ? room.historyPlayback?.id : undefined,
     autoplay: room.autoplay,
     autoplayError: room.autoplayError || '',
+    playbackMode: room.playbackMode || 'off',
     recentVideoIds: room.recentVideoIds || [],
+    blockedVideoIds: [...(room.blockedVideoIds || [])],
     sessionArtists: [...(room.sessionArtists || [])],
     memberAdditions: [...(room.memberAdditions || new Map())],
     songListening: [...(room.songListening || new Map())],
@@ -395,9 +420,11 @@ function restoreRoom(entry) {
     listenedMs: Number(entry.listenedMs) || 0,
     listeningUpdatedAt: Date.now(), // downtime was not listening time
     autoplay: entry.autoplay !== false,
+    playbackMode: ['repeat', 'shuffle'].includes(entry.playbackMode) ? entry.playbackMode : 'off',
     autoplayLoading: false,
     autoplayError: typeof entry.autoplayError === 'string' ? entry.autoplayError : '',
     recentVideoIds: Array.isArray(entry.recentVideoIds) ? entry.recentVideoIds.filter(id => typeof id === 'string') : [],
+    blockedVideoIds: new Set((Array.isArray(entry.blockedVideoIds) ? entry.blockedVideoIds : []).filter(id => typeof id === 'string')),
     sessionArtists: new Set((Array.isArray(entry.sessionArtists) ? entry.sessionArtists : []).map(String)),
     memberAdditions: new Map(pairs(entry.memberAdditions)),
     songListening: new Map(pairs(entry.songListening)),
@@ -408,7 +435,11 @@ function restoreRoom(entry) {
     createdAt: Number(entry.createdAt) || Date.now(),
     emptyRoomTimer: null,
   };
+  const previousSong = room.queue[room.currentIndex];
   applyDowntime(room, lastSyncedAt);
+  if (entry.historyPlaybackId && previousSong && previousSong === room.queue[room.currentIndex]) {
+    room.historyPlayback = { song: previousSong, id: entry.historyPlaybackId };
+  }
   return room;
 }
 
@@ -417,6 +448,12 @@ function restoreRoom(entry) {
 function applyDowntime(room, lastSyncedAt) {
   if (!room.isPlaying || room.currentIndex < 0) return;
   let remaining = room.currentTime + Math.max(0, Date.now() - lastSyncedAt) / 1000;
+  if (room.playbackMode === 'repeat') {
+    const value = room.queue[room.currentIndex]?.duration;
+    const duration = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?::[0-5]\d){1,2}$/.test(value) ? value.split(':').reduce((total, part) => total * 60 + Number(part), 0) : 0;
+    room.currentTime = duration > 0 ? remaining % duration : remaining;
+    return;
+  }
   for (;;) {
     const duration = Number(room.queue[room.currentIndex]?.duration) || 0;
     if (!duration || remaining < duration) break;

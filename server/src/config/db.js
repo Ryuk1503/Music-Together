@@ -27,6 +27,7 @@ const initDB = async () => {
     `);
     await require('../utils/musicHistory').initMusicHistory(client);
     await require('../utils/roomHistory').initRoomHistory(client);
+    await require('../utils/christmasEasterEgg').initChristmasEasterEggs(client);
   } catch (err) {
     console.error('❌ Database initialization failed:', err.message);
     throw err;

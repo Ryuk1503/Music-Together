@@ -2,6 +2,233 @@
 @tailwind components;
 @tailwind utilities;
 
+.music-card-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1654 / 841;
+  overflow: hidden;
+  border-radius: 3% / 6%;
+  background: #051a2b;
+  container-type: inline-size;
+}
+
+.music-card-art img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.music-card-art .cassette-front {
+  width: 103.7485%;
+  height: 109.0369%;
+  left: -1.8742%;
+  top: -4.6373%;
+}
+
+.music-card-art .cassette-back {
+  width: 104.3161%;
+  height: 108.2645%;
+  left: -2.1277%;
+  top: -4.1322%;
+}
+
+.music-card-art .ca-hoi-hoang-front {
+  width: 100.3998%;
+  height: 101.0169%;
+  left: -0.2284%;
+  top: -0.4520%;
+}
+
+.music-card-art-back::after {
+  content: '';
+  position: absolute;
+  inset: 4% 2%;
+  border: 3px solid #031827;
+  border-radius: 2.5% / 5%;
+  pointer-events: none;
+}
+
+.music-card-art .the-flob-front {
+  width: 100.0569%;
+  height: 100.1120%;
+  left: -0.0569%;
+  top: -0.1120%;
+}
+
+.music-card-viewer {
+  display: block;
+  width: 100%;
+  padding: 16px;
+  border: 1px solid #373a40;
+  border-radius: 12px;
+  background: #101113;
+  perspective: 1000px;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.music-card-art .the-sans-front {
+  width: 100.1709%;
+  height: 100%;
+  left: -0.1709%;
+  top: 0;
+}
+
+.music-card-art .ciggarats-front {
+  width: 100%;
+  height: 100.1120%;
+  left: 0;
+  top: 0;
+}
+
+.music-card-art .mck-front {
+  width: 103.0197%;
+  height: 102.0713%;
+  left: -1.5680%;
+  top: -1.0357%;
+}
+
+.music-card-original-photo {
+  position: absolute;
+  left: 2.7207%;
+  top: 5.1130%;
+  width: 94.5586%;
+  height: 81.2128%;
+  overflow: hidden;
+  border-radius: 1.6% / 3.7%;
+}
+
+.music-card-original-photo .ciggarats-photo {
+  width: 108.5133%;
+  height: 126.0931%;
+  left: -4.2566%;
+  top: -8.3216%;
+}
+
+.music-card-original-photo .mck-photo {
+  width: 111.6425%;
+  height: 126.8956%;
+  left: -5.9157%;
+  top: -9.0129%;
+}
+
+.music-card-original-label {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  top: 87.3%;
+  bottom: 2.3%;
+  background: linear-gradient(100deg, #031827, #032139 50%, #031827);
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+.music-card-original-name {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 4cqw;
+  font-weight: 600;
+  line-height: 1;
+  transform: translateY(0.35cqw);
+}
+
+.music-card-rarity-code {
+  position: absolute;
+  left: 80.9%;
+  right: 1.6%;
+  top: 88.4%;
+  bottom: 3%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75cqw;
+  background: #031a2d;
+  font-family: Arial, sans-serif;
+  font-size: 2.06cqw;
+  color: #ced7e2;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.music-card-art .music-card-rarity-code img {
+  position: static;
+  width: 3.87cqw;
+  height: 3.87cqw;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.music-card-viewer:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 3px;
+}
+
+.music-card-surface {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1654 / 841;
+  transform-style: preserve-3d;
+  transition: transform 350ms ease;
+}
+
+.music-card-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: translateZ(2px);
+}
+
+.music-card-face-back {
+  transform: rotateY(180deg) translateZ(2px);
+}
+
+.music-card-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 3% / 6%;
+  background: #273541;
+}
+
+.music-card-edge {
+  position: absolute;
+  background: linear-gradient(#24313e, #83909d, #24313e);
+}
+
+.music-card-edge-top, .music-card-edge-bottom {
+  left: 3%;
+  width: 94%;
+  height: 4px;
+}
+
+.music-card-edge-top { top: 0; transform: translateY(-50%) rotateX(90deg); }
+.music-card-edge-bottom { bottom: 0; transform: translateY(50%) rotateX(90deg); }
+
+.music-card-edge-left, .music-card-edge-right {
+  top: 6%;
+  height: 88%;
+  width: 4px;
+}
+
+.music-card-edge-left { left: 0; transform: translateX(-50%) rotateY(90deg); }
+.music-card-edge-right { right: 0; transform: translateX(50%) rotateY(90deg); }
+
+.music-card-viewer.is-dragging { cursor: grabbing; }
+.music-card-viewer.is-dragging .music-card-surface { transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .music-card-surface { transition: none; }
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -31,6 +258,15 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: #5c5f66;
+}
+
+.mailbox-filters::-webkit-scrollbar {
+  height: 6px;
+}
+
+.mailbox-filters::-webkit-scrollbar-thumb {
+  border-inline: 4px solid transparent;
+  background-clip: padding-box;
 }
 
 /* Audio range slider */
@@ -70,6 +306,8 @@ input[type='range']::-moz-range-thumb {
 
 /* Floating toolbar on desktop, in-flow controls on touch screens. */
 @media (hover: hover) and (pointer: fine) {
+  .chat-message { -webkit-user-select: text; user-select: text; }
+  .chat-native .chat-message { -webkit-user-select: none; user-select: none; }
   .chat-actions { opacity: 0; pointer-events: none; transition: opacity 150ms; }
   .chat-message:hover > .chat-actions, .chat-message:focus-within > .chat-actions { opacity: 1; pointer-events: auto; }
   .chat-message:hover, .chat-message:focus-within { z-index: 20; }
@@ -79,4 +317,140 @@ input[type='range']::-moz-range-thumb {
   .chat-actions { display: none; position: absolute; width: max-content; }
   .chat-message--active > .chat-actions { display: flex; }
   .chat-message--active { z-index: 20; }
+}
+.chat-native .chat-actions { display: none; }
+.chat-message--active > .chat-actions {
+  display: flex;
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-message--active { z-index: 20; }
+
+@property --room-border-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+.room-card { position: relative; }
+.room-card::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  padding: 3px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(from 0deg, #5c7cfa 0deg var(--room-border-angle), transparent var(--room-border-angle) 360deg);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.room-card:hover::after { animation: room-border-draw 0.5s linear forwards; }
+@keyframes room-border-draw { to { --room-border-angle: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .room-card:hover::after { animation: none; --room-border-angle: 360deg; }
+}
+
+
+/* Christmas Level 1: subtle fairy lights along top edge */
+.christmas-lights {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  display: flex;
+  justify-content: space-around;
+  align-items: flex-start;
+  pointer-events: none;
+  z-index: 50;
+  overflow: hidden;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.christmas-bulb {
+  position: relative;
+  width: 5px;
+  height: 7px;
+  margin-top: 1px;
+  border-radius: 50% 50% 55% 55%;
+  background: var(--bulb-color);
+  opacity: 0.72;
+  box-shadow: 0 0 6px 1px var(--bulb-color), 0 0 12px 2px color-mix(in srgb, var(--bulb-color) 45%, transparent);
+  animation: christmas-breathe 3.2s ease-in-out infinite;
+}
+
+@keyframes christmas-breathe {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.88;
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-bulb {
+    animation: none;
+    opacity: 0.65;
+  }
+}
+
+
+/* Christmas ambient winter night glow */
+.christmas-ambient {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  background:
+    radial-gradient(65% 52% at 12% 0%, rgba(92, 124, 250, 0.24), transparent 70%),
+    radial-gradient(55% 48% at 88% 0%, rgba(246, 196, 83, 0.16), transparent 68%),
+    radial-gradient(50% 40% at 50% 0%, rgba(56, 189, 248, 0.13), transparent 65%),
+    radial-gradient(48% 42% at 90% 100%, rgba(224, 82, 99, 0.14), transparent 70%),
+    radial-gradient(42% 36% at 10% 100%, rgba(59, 140, 110, 0.12), transparent 70%);
+}
+
+/* Christmas Easter Egg seek bar */
+@keyframes christmas-snowflake-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.christmas-seek-snowflake {
+  animation: christmas-snowflake-spin 10s linear infinite;
+}
+
+.christmas-seek-snowflake--paused {
+  animation-play-state: paused;
+}
+
+input[type='range'].christmas-seek-input {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+@keyframes christmas-snow-glint {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 1; }
+}
+
+.christmas-snow-sparkle {
+  animation: christmas-snow-glint 2.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-snow-sparkle {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-seek-snowflake {
+    animation: none;
+  }
 }

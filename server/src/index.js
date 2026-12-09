@@ -8,7 +8,8 @@ const { Server } = require('socket.io');
 const { initDB } = require('./config/db');
 const { setupSocket } = require('./socket/handler');
 const { createRoomHistoryRecorder, closeAbandonedRooms } = require('./utils/roomHistory');
-const { csrfGuard, allowedSocketRequest } = require('./middleware/auth');
+const { csrfGuard, allowedSocketRequest, resolveSession } = require('./middleware/auth');
+const { MAINTENANCE_ENABLED, MAINTENANCE_MESSAGE, isAllowedAccount } = require('./config/maintenance');
 
 // Routes
 const authRoutes = require('./routes/auth');
@@ -53,18 +54,43 @@ app.use((req,res,next) => {
   res.set('X-Frame-Options','DENY');
   res.set('Referrer-Policy','no-referrer');
   res.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-src https://www.youtube.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  res.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' ws: wss:; frame-src https://www.youtube.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
   if(process.env.NODE_ENV==='production')res.set('Strict-Transport-Security','max-age=31536000');
   next();
 });
+app.use((req, res, next) => {
+  if (req.hostname.toLowerCase() !== 'r1u205.alwaysdata.net') return next();
+  res.set('Cache-Control', 'no-store');
+  if (req.path === '/api' || req.path.startsWith('/api/')) {
+    return res.status(410).json({ error: 'Địa chỉ cũ đã ngừng sử dụng.', url: 'https://musictogether.alwaysdata.net' });
+  }
+  res.status(410).type('html').send(`<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Music Together — Địa chỉ mới</title>
+<style>html{color-scheme:dark}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101113;color:#f4f4f5;font:16px/1.6 Arial,sans-serif}main{box-sizing:border-box;width:min(100%,600px);padding:36px 24px}h1{font-size:28px;line-height:1.3}p{color:#c4c7cd}a{color:#93c5fd;overflow-wrap:anywhere}small{display:block;color:#a1a1aa}</style></head>
+<body><main><p>Music Together</p><h1>Chúng mình đã chuyển sang địa chỉ mới!</h1><p>Địa chỉ r1u205.alwaysdata.net đã ngừng sử dụng. Vui lòng truy cập:</p><p><a href="https://musictogether.alwaysdata.net/">https://musictogether.alwaysdata.net/</a></p><p>Tài khoản, Notes, vật phẩm, thẻ và dữ liệu nghe nhạc của bạn được giữ nguyên. Bạn cần đăng nhập lại tại địa chỉ mới.</p><p>Dùng Android? Hãy cài bản 0.1.0.2 hoặc mới hơn.</p><a href="https://musictogether.alwaysdata.net/api/app/download">Tải APK mới</a><small>Cài đè lên ứng dụng hiện tại để cập nhật.</small></main></body></html>`);
+});
 app.use('/api', csrfGuard);
 app.use(express.json());
+if (MAINTENANCE_ENABLED) {
+  const bypassPaths = new Set(['/health', '/auth/login', '/auth/logout', '/auth/me', '/app/version']);
+  app.use('/api', async (req, res, next) => {
+    if (bypassPaths.has(req.path)) return next();
+    try {
+      const account = await resolveSession(req.headers);
+      if (isAllowedAccount(account)) return next();
+    } catch { /* fall through to maintenance response */ }
+    res.set('Cache-Control', 'no-store');
+    return res.status(503).json({ error: MAINTENANCE_MESSAGE, maintenance: true });
+  });
+}
 
 // API Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/rooms/:roomId/media', require('./routes/chatMedia').router);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/youtube', youtubeRoutes);
 app.use('/api/guest', guestRoutes);
+app.use('/api/favourites', require('./routes/favourites'));
 app.use('/api/admin', adminRoutes);
 app.use('/api/shop', require('./routes/shop'));
 app.use('/api/announcements', require('./routes/announcements'));
@@ -77,10 +103,16 @@ app.get('/api/health', (req, res) => {
 app.use('/api', (req,res) => res.status(404).json({error:'API not found'}));
 
 // Socket.IO
-setupSocket(io, { roomHistory: createRoomHistoryRecorder() });
+setupSocket(io, {
+  roomHistory: createRoomHistoryRecorder(),
+  allowAccount: isAllowedAccount,
+  personalize: require('./utils/listeningPersonalization').choosePersonalizedSong,
+});
 
 // Serve built client in production
 const clientDist = path.join(__dirname, '../public');
+app.disable('musicTcgDemo');
+if (app.disabled('musicTcgDemo')) app.use('/cards', (_req, res) => res.status(404).set('Cache-Control', 'no-store').end());
 app.use(express.static(clientDist));
 app.get('*', (req, res) => {
   const indexPath = path.join(clientDist, 'index.html');
@@ -105,6 +137,8 @@ async function start() {
   // rejoin on their own, so a restart no longer ends a listening session.
   const roomHistory = createRoomHistoryRecorder();
   const restored = restoreRooms(restoreRoomsFromDisk());
+  const stopMediaCleanup = require('./routes/chatMedia').startMediaCleanup();
+  server.once('close', stopMediaCleanup);
   for (const room of restored) {
     room.onClosed = (closedRoom, reason) => {
       roomHistory.closed(closedRoom, reason).catch(error => console.error('Room history close failed:', error.message));
@@ -116,7 +150,7 @@ async function start() {
 
   const snapshotter = createRoomSnapshotter({ snapshot: snapshotRooms });
   observeRoomChanges(() => snapshotter.schedule());
-  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => snapshotter.flush());
+  for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => { snapshotter.flush(); process.exit(0); });
   server.once('close', () => snapshotter.stop());
 
   const { getListeningTime, observeListeningIntervals } = require('./utils/listeningTime');

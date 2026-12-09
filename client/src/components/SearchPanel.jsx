@@ -1,13 +1,20 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../api';
 import { Search, X, Plus, Loader2 } from 'lucide-react';
 
-export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMobile }) {
+export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMobile, compact = false, addLabel = 'Thêm vào hàng đợi' }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
+  const panelRef = useRef(null);
+  useEffect(() => {
+    const closeOutside = event => { if (!panelRef.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, []);
 
   const handleSearch = async (e) => {
     e?.preventDefault();
@@ -16,6 +23,7 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
     setLoading(true);
     setError('');
     setHasSearched(true);
+    setOpen(true);
     try {
       const res = await api.get('/youtube/search', { params: { q: query.trim() } });
       setResults((res.data.videos || []).slice(0, 10));
@@ -33,6 +41,7 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
     setResults([]);
     setHasSearched(false);
     setError('');
+    setOpen(false);
   };
 
   const handleAdd = (video) => {
@@ -46,9 +55,9 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
   };
 
   return (
-    <div className={`flex flex-col border-b border-dark-500 ${isExpandedMobile ? 'flex-1 overflow-hidden md:max-h-[50%]' : 'max-h-[50%]'}`}>
+    <div ref={panelRef} onKeyDown={event => { if (event.key === 'Escape') setOpen(false); }} className={`relative flex flex-col ${compact ? '' : 'border-b border-dark-500'} ${isExpandedMobile ? 'flex-1 min-h-0 md:flex-none' : 'flex-shrink-0'}`}>
       {/* Search bar */}
-      <form onSubmit={handleSearch} className="p-4 flex-shrink-0">
+      <form onSubmit={handleSearch} className={`${compact ? '' : 'p-4'} flex-shrink-0`}>
         <div className="relative flex gap-2">
           <div className="relative flex-1">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-dark-300" />
@@ -56,7 +65,7 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              onFocus={() => onFocusChange?.(true)}
+              onFocus={() => { onFocusChange?.(true); if (hasSearched) setOpen(true); }}
               onBlur={() => onFocusChange?.(false)}
               className="w-full pl-9 pr-9 py-2.5 bg-dark-600 border border-dark-400 rounded-lg text-white placeholder-dark-300 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500 transition text-sm"
               placeholder="Tìm kiếm bài hát..."
@@ -82,7 +91,7 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
       </form>
 
       {/* Results */}
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
+      {open && <div className={`absolute inset-x-0 z-30 overflow-y-auto border-b border-dark-500 bg-dark-800 px-4 pb-4 shadow-xl ${isExpandedMobile ? 'max-h-[calc(100%_-_74px)] top-[74px]' : 'top-full max-h-[min(50dvh,420px)]'}`}>
         {loading && (
           <div className="flex items-center justify-center py-8">
             <Loader2 className="w-6 h-6 text-primary-400 animate-spin" />
@@ -113,12 +122,12 @@ export default function SearchPanel({ onAddToQueue, onFocusChange, isExpandedMob
                     {video.author} • {video.duration}
                   </p>
                 </div>
-                <Plus size={18} className="flex-shrink-0 text-dark-300 group-hover:text-primary-400 transition" />
+                <button type="button" aria-label={`${addLabel}: ${video.title}`} title={addLabel} onClick={event => { event.stopPropagation(); handleAdd(video); }} className="shrink-0 rounded-lg p-2 text-dark-300 hover:bg-primary-600/20 group-hover:text-primary-400 transition"><Plus size={18} /></button>
               </div>
             ))}
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

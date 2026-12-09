@@ -1,5 +1,7 @@
 # Native audio on Android Chrome
 
+> Tài liệu lịch sử pipeline HTML audio/yt-dlp (2026-09-18–22), không phải hướng dẫn hiện tại. Dự án đã chuyển sang YouTube IFrame; xem `PROJECT_ARCHITECTURE.md` mục 5, 8.4 và `AGENTS.md` để build/deploy/restart. Không cài sidecar, chờ PO-token heartbeat hoặc chạy rollback bên dưới cho bản hiện tại. Kết quả phát nền cũ không chứng minh APK IFrame hiện tại đã qua kiểm thử trên điện thoại.
+
 Room playback now uses one persistent HTML audio element and Media Session controls.
 Search and recommendations still use YouTube. The player displays the song thumbnail.
 Tap Play once if Chrome requires a user gesture before producing sound.

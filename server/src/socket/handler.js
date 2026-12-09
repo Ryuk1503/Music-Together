@@ -1,4 +1,5 @@
 const { advanceRoom, cancelAutoplay, prepareQueueEnd } = require('../utils/autoplay');
+const { maybeTriggerChristmasEasterEgg, recordEasterEggHeard, isChristmasEasterEggVideo } = require('../utils/christmasEasterEgg');
 const { rememberArtist } = require('../utils/artistPreference');
 const { getListeningTime } = require('../utils/listeningTime');
 const { buildSessionSummary } = require('../utils/sessionSummary');
@@ -6,7 +7,10 @@ const { prepareArtistMetadata, finalizeArtistListening } = require('../utils/art
 const { addAutomaticSong } = require('../utils/automaticQueue');
 const { resolveSession, allowedSocketRequest } = require('../middleware/auth');
 const { randomUUID } = require('node:crypto');
+const { claimAttachment } = require('../routes/chatMedia');
 const { createHistoryRecorder, savePlayback } = require('../utils/musicHistory');
+const { pool } = require('../config/db');
+const { replyToEcho } = require('../utils/echoBot');
 const {
   createRoom,
   deleteRoom,
@@ -20,6 +24,7 @@ const {
   addToQueue,
   removeFromQueue,
   toggleAutoplay,
+  cyclePlaybackMode,
   moveInQueue,
   kickMember,
   restrictMember,
@@ -29,7 +34,36 @@ const {
   changed,
 } = require('../utils/roomManager');
 
-function setupSocket(io, { recommend, persistSession = async () => {}, artistMetadata = prepareArtistMetadata, prefetch = () => {}, persistPlayback = savePlayback, authenticateSession = socket => resolveSession(socket.handshake.headers), originAllowed = allowedSocketRequest, roomHistory = { opened: async () => {}, closed: async () => {} } } = {}) {
+const safeObject = value => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+const safeReply = callback => (result => { if (typeof callback === 'function') callback(result); });
+const MAX_ACTIVE_ROOMS = 200;
+
+function sanitizeSong(input) {
+  const song = safeObject(input);
+  if (typeof song.videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(song.videoId)) return null;
+  const clean = { videoId: song.videoId };
+  if (typeof song.title === 'string') clean.title = song.title.trim().slice(0, 500);
+  if (typeof song.author === 'string') clean.author = song.author.trim().slice(0, 200);
+  if (typeof song.views === 'string') clean.views = song.views.trim().slice(0, 100);
+  if (typeof song.duration === 'number' && Number.isFinite(song.duration) && song.duration >= 0 && song.duration <= 604800) {
+    clean.duration = song.duration;
+  } else if (typeof song.duration === 'string') {
+    clean.duration = song.duration.trim().slice(0, 20);
+  }
+  if (typeof song.thumbnail === 'string' && song.thumbnail.trim()) {
+    const thumb = song.thumbnail.trim();
+    if (thumb.length <= 500) {
+      try {
+        const parsed = new URL(thumb);
+        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) clean.thumbnail = thumb;
+      } catch { /* ignore invalid thumbnail URL */ }
+    }
+  }
+  if (isChristmasEasterEggVideo(clean.videoId)) clean.easterEgg = 'christmas';
+  return clean;
+}
+
+function setupSocket(io, { recommend, personalize, persistSession = async () => {}, artistMetadata = prepareArtistMetadata, prefetch = () => {}, persistPlayback = savePlayback, authenticateSession = socket => resolveSession(socket.handshake.headers), originAllowed = allowedSocketRequest, allowAccount = () => true, roomHistory = { opened: async () => {}, closed: async () => {} } } = {}) {
   let leaderboardNotification;
   const persistAndNotify = async entry => {
     await persistPlayback(entry);
@@ -51,29 +85,65 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
     if (!song) return;
     room.artistMetadata ||= new Map();
     if (!room.artistMetadata.has(song.videoId)) {
-      room.artistMetadata.set(song.videoId, Promise.resolve().then(() => artistMetadata(song)).catch(() => null));
+      const pending = Promise.resolve().then(() => artistMetadata(song)).then(metadata => {
+        if (metadata && typeof metadata.loudnessDb === 'number' && Number.isFinite(metadata.loudnessDb)) {
+          song.loudnessDb = metadata.loudnessDb;
+          if (getRoom(room.id) === room && room.queue[room.currentIndex]?.videoId === song.videoId) {
+            io.to(room.id).emit('player:loudness', { videoId: song.videoId, loudnessDb: metadata.loudnessDb });
+          }
+        }
+        return metadata;
+      }).catch(() => null);
+      room.artistMetadata.set(song.videoId, pending);
+    }
+  };
+  const recordCurrentEasterEgg = (room) => {
+    const current = room.queue[room.currentIndex];
+    if (!current) return;
+    if (current.easterEgg === 'christmas' || isChristmasEasterEggVideo(current.videoId)) {
+      current.easterEgg = 'christmas';
+      const ids = [...new Set([...room.members.values()].map(m => String(m.userId || '')))];
+      recordEasterEggHeard(pool, ids, current.videoId).catch(() => {});
     }
   };
   const publish = (room) => {
     prepareAudio(room);
     prepareArtists(room);
+    recordCurrentEasterEgg(room);
     io.to(room.id).emit('player:songChanged', { playbackState: getPlaybackState(room) });
     io.emit('rooms:updated');
   };
   const advance = (room, failed = false) => advanceRoom(room, {
-    failed, recommend, notify: () => publish(room), isCurrent: () => getRoom(room.id) === room,
+    failed, recommend, personalize, notify: () => publish(room), isCurrent: () => getRoom(room.id) === room,
   }).catch(error => console.error('Autoplay failed:', error.message));
   const earlyAutoplayTimer = setInterval(() => {
+    const roomTimers = [];
     for (const { id } of getAllRooms()) {
       const room = getRoom(id);
+      roomTimers.push({ id, listeningTime: getListeningTime(room) });
+      if (room.isPlaying && !room.ending && room.members.size && room.queue[room.currentIndex]) {
+        io.to(id).emit('player:clock', {
+          videoId: room.queue[room.currentIndex].videoId,
+          currentTime: getPlaybackState(room).currentTime,
+        });
+      }
+      maybeTriggerChristmasEasterEgg(room, {
+        db: pool,
+        isCurrent: () => getRoom(id) === room,
+        notify: () => {
+          prepareAudio(room);
+          io.to(id).emit('queue:updated', { queue: room.queue, currentIndex: room.currentIndex });
+        },
+      }).catch(error => console.error('Christmas easter egg failed:', error.message));
       prepareQueueEnd(room, {
-        recommend, isCurrent: () => getRoom(id) === room,
+        recommend, deferSelection: Boolean(personalize), isCurrent: () => getRoom(id) === room,
         notify: () => {
           prepareAudio(room);
           io.to(id).emit('queue:updated', { queue: room.queue, currentIndex: room.currentIndex });
         },
       }).catch(error => console.error('Early autoplay failed:', error.message));
     }
+    io.emit('rooms:listeningTime', { rooms: roomTimers });
   }, 1000);
   earlyAutoplayTimer.unref();
   io.httpServer?.once('close', () => clearInterval(earlyAutoplayTimer));
@@ -83,7 +153,8 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       if(!originAllowed(socket.handshake.headers))return next(new Error('Invalid origin'));
       const account=await authenticateSession(socket);
       if(!account)return next(new Error('Authentication required'));
-      socket.user={userId:account.id,username:account.username,type:'account',isAdmin:!!account.is_admin};
+      if(!allowAccount(account))return next(new Error('Hiện tại ứng dụng đang bảo trì, vui lòng truy cập sau.'));
+      socket.user={userId:account.id,username:account.username,type:'account',isAdmin:!!account.is_admin,equippedBadge:account.equipped_badge || null,nameColor:account.name_color || ''};
       socket.sessionHash=account.token_hash;
       socket.sessionHeaders=socket.handshake.headers;
       next();
@@ -92,16 +163,26 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
 
   io.on('connection', (socket) => {
     let eventWindow=Date.now(), eventCount=0;
+    let pendingAuthentication;
     socket.use(async (packet,next)=>{
+      const fail = (error, code) => {
+        const acknowledge = packet.at(-1);
+        if (typeof acknowledge === 'function') acknowledge({ success: false, error, code });
+        else next(new Error(error));
+      };
       if(Date.now()-eventWindow>60000){eventWindow=Date.now();eventCount=0;}
-      if(++eventCount>240)return next(new Error('Too many requests'));
+      if(++eventCount>240)return fail('Bạn thao tác quá nhanh. Hãy chờ một chút rồi thử lại.', 'RATE_LIMIT');
       try {
-        const account=await authenticateSession(socket);
-        if(!account){socket.disconnect(true);return;}
+        // Concurrent packets share only the lookup currently in flight, never a cached session.
+        pendingAuthentication ||= Promise.resolve().then(() => authenticateSession(socket)).finally(() => { pendingAuthentication = null; });
+        const account=await pendingAuthentication;
+        if(!account){fail('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'SESSION_EXPIRED');socket.disconnect(true);return;}
         socket.user.username=account.username;
         socket.user.isAdmin=!!account.is_admin;
+        socket.user.equippedBadge=account.equipped_badge || null;
+        socket.user.nameColor=account.name_color || '';
         next();
-      }catch{next(new Error('Authentication unavailable'));}
+      }catch{fail('Chưa kiểm tra được phiên đăng nhập. Vui lòng thử lại.', 'AUTH_UNAVAILABLE');}
     });
 
     socket.on('listening:progress', payload => {
@@ -125,47 +206,95 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
     // --- ROOM EVENTS ---
 
     // Create a new room
-    socket.on('room:create', ({ name, password }, callback) => {
-      handleLeaveRoom(socket, io);
-      const room = createRoom({
-        name,
-        password,
-        host: { socketId: socket.id, userId: socket.user.userId, username: socket.user.username },
-      });
+    let creatingRoom = false;
+    socket.on('room:create', async (payload, callback) => {
+      const reply = safeReply(callback);
+      let { name, password, fromPlaylist } = safeObject(payload);
+      if (creatingRoom) return reply({ success: false, error: 'Đang tạo phòng. Vui lòng chờ.' });
+      if (fromPlaylist !== true) {
+        if (typeof name !== 'string' || !name.trim() || name.trim().length > 60 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+          return reply({ success: false, error: 'Tên phòng cần 1–60 ký tự.' });
+        }
+        if (password !== undefined && password !== null && (typeof password !== 'string' || password.length > 100)) {
+          return reply({ success: false, error: 'Mật khẩu phòng không hợp lệ.' });
+        }
+        name = name.trim();
+        password = typeof password === 'string' && password.length ? password : null;
+      }
+      if (getAllRooms().length >= MAX_ACTIVE_ROOMS) {
+        return reply({ success: false, error: 'Số lượng phòng đang đạt giới hạn. Vui lòng thử lại sau.' });
+      }
+      creatingRoom = true;
+      try {
+        let playlistSongs = [];
+        if (fromPlaylist === true) {
+          const [songs, playlist] = await Promise.all([
+            pool.query(`SELECT video_id AS "videoId", title, author, thumbnail_url AS thumbnail, duration_seconds AS duration
+              FROM account_favourite_songs WHERE account_id=$1 ORDER BY added_at DESC, video_id LIMIT 201`, [socket.user.userId]),
+            pool.query('SELECT title FROM account_playlists WHERE account_id=$1', [socket.user.userId]),
+          ]);
+          if (!socket.connected) return;
+          if (!songs.rows.length) return safeReply(callback)({ success: false, error: 'Thêm bài vào playlist trước khi bắt đầu phòng.' });
+          if (songs.rows.length > 200) return safeReply(callback)({ success: false, error: 'Phòng hỗ trợ tối đa 200 bài. Hãy giảm số bài trong playlist trước khi bắt đầu.' });
+          playlistSongs = songs.rows;
+          name = playlist.rows[0]?.title || 'Favourite Song';
+          password = null;
+        }
+        handleLeaveRoom(socket, io);
+        const room = createRoom({
+          name,
+          password,
+          host: { socketId: socket.id, userId: socket.user.userId, username: socket.user.username },
+        });
 
-      // Host auto-joins
-      joinRoom(room.id, socket.id, { userId: socket.user.userId, username: socket.user.username });
-      room.onHostChanged = () => io.to(room.id).emit('room:hostChanged', { hostId: room.hostId });
-      socket.join(room.id);
-      room.onClosed = (closedRoom, reason) => {
-        roomHistory.closed(closedRoom, reason).catch(error => console.error('Room history close failed:', error.message));
-      };
-      roomHistory.opened(room).catch(error => console.error('Room history open failed:', error.message));
+        // Host auto-joins
+        joinRoom(room.id, socket.id, socket.user);
+        for (const song of playlistSongs) addToQueue(room, { ...song, addedBy: socket.user.username, recommended: false, ...(isChristmasEasterEggVideo(song.videoId) ? { easterEgg: 'christmas' } : {}) }, socket.user.userId);
+        if (playlistSongs.length) {
+          updatePlaybackState(room, { isPlaying: true, currentTime: 0 });
+          prepareAudio(room);
+          prepareArtists(room);
+    recordCurrentEasterEgg(room);
+          rememberArtist(room, room.queue[room.currentIndex]);
+        }
+        room.onHostChanged = () => io.to(room.id).emit('room:hostChanged', { hostId: room.hostId });
+        socket.join(room.id);
+        room.onClosed = (closedRoom, reason) => {
+          roomHistory.closed(closedRoom, reason).catch(error => console.error('Room history close failed:', error.message));
+        };
+        roomHistory.opened(room).catch(error => console.error('Room history open failed:', error.message));
 
-      callback({
-        success: true,
-        room: {
-          id: room.id,
-          name: room.name,
-          hostId: room.hostId,
-        },
-      });
+        reply({
+          success: true,
+          room: {
+            id: room.id,
+            name: room.name,
+            hostId: room.hostId,
+          },
+        });
 
-      // Broadcast updated room list
-      io.emit('rooms:updated');
-      console.log(`🏠 Room created: ${room.name} (${room.id}) by ${socket.user.username}`);
+        // Broadcast updated room list
+        io.emit('rooms:updated');
+        console.log(`🏠 Room created: ${room.name} (${room.id}) by ${socket.user.username}`);
+      } catch (error) {
+        console.error('Room creation failed:', error.message);
+        safeReply(callback)({ success: false, error: 'Chưa tạo được phòng. Vui lòng thử lại.' });
+      } finally { creatingRoom = false; }
     });
 
     // Join an existing room
-    socket.on('room:join', ({ roomId, password }, callback) => {
+    socket.on('room:join', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { roomId, password } = safeObject(payload);
+      if (typeof roomId !== 'string') return reply({ success: false, error: 'Room not found' });
       const room = getRoom(roomId);
-      if (!room) return callback({ success: false, error: 'Room not found' });
+      if (!room) return reply({ success: false, error: 'Room not found' });
 
       const isAlreadyMember = room.members.has(socket.id);
 
       // Check password only for new members
       if (!isAlreadyMember && room.password && room.password !== password) {
-        return callback({ success: false, error: 'Wrong password' });
+        return reply({ success: false, error: 'Wrong password' });
       }
 
       const previousRoom = findRoomBySocket(socket.id);
@@ -173,7 +302,7 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
 
       const previousHostId = room.hostId;
       room.onHostChanged = () => io.to(room.id).emit('room:hostChanged', { hostId: room.hostId });
-      joinRoom(roomId, socket.id, { userId: socket.user.userId, username: socket.user.username });
+      joinRoom(roomId, socket.id, socket.user);
       socket.join(roomId);
       if (previousHostId !== room.hostId) room.onHostChanged();
 
@@ -181,7 +310,7 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       const playbackState = getPlaybackState(room);
       const members = Array.from(room.members.values());
 
-      callback({
+      reply({
         success: true,
         room: {
           id: room.id,
@@ -196,9 +325,15 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
 
       // Notify others only if new member
       if (!isAlreadyMember) {
+        const current = room.queue[room.currentIndex];
+        if (current && (current.easterEgg === 'christmas' || isChristmasEasterEggVideo(current.videoId))) {
+          recordEasterEggHeard(pool, [String(socket.user.userId || '')], current.videoId).catch(() => {});
+        }
         socket.to(roomId).emit('member:joined', {
           userId: socket.user.userId,
           username: socket.user.username,
+          equippedBadge: socket.user.equippedBadge,
+          nameColor: socket.user.nameColor,
         });
         io.emit('rooms:updated');
         console.log(`➡️ ${socket.user.username} joined room ${room.name}`);
@@ -206,26 +341,35 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
     });
 
     // Leave room
-    socket.on('room:leave', (payload = {}) => {
-      if (payload.roomId && findRoomBySocket(socket.id)?.id !== payload.roomId) return;
+    socket.on('room:leave', (payload) => {
+      const { roomId } = safeObject(payload);
+      if (roomId && findRoomBySocket(socket.id)?.id !== roomId) return;
       handleLeaveRoom(socket, io);
     });
 
     // --- PLAYBACK EVENTS ---
-    socket.on('player:clock', ({ videoId, currentTime, duration } = {}) => {
+    socket.on('player:sync', (callback) => {
+      const reply = safeReply(callback);
+      const room = findRoomBySocket(socket.id);
+      if (!room || room.ending) return reply({ success: false });
+      const state = getPlaybackState(room);
+      reply({ success: true, videoId: state.currentSong?.videoId, currentTime: state.currentTime, isPlaying: state.isPlaying });
+    });
+
+    socket.on('player:clock', (payload) => {
+      const { videoId, currentTime, duration } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
       const song = room?.queue[room.currentIndex];
       if (!room || room.hostSocketId !== socket.id || !room.isPlaying || !song || song.videoId !== videoId ||
           !Number.isFinite(duration) || duration <= 0 || duration > 604800 ||
           !Number.isFinite(currentTime) || currentTime < 0 || currentTime > duration) return;
       room.audioClock = { song, duration };
-      updatePlaybackState(room, { currentTime });
-      socket.to(room.id).emit('player:clock', { videoId, currentTime });
+      // Media reports supply duration; only explicit seeks can move the room clock.
     });
     socket.on('room:end', async (callback) => {
       const room = findRoomBySocket(socket.id);
       if (!room || room.hostSocketId !== socket.id) {
-        return callback?.({ success: false, error: 'Chỉ host mới có thể kết thúc phòng.' });
+        return safeReply(callback)({ success: false, error: 'Chỉ host mới có thể kết thúc phòng.' });
       }
       room.ending = true;
       cancelAutoplay(room);
@@ -241,55 +385,83 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       catch (error) {
         room.ending = false;
         console.error('Session save failed:', error.message);
-        return callback?.({ success: false, error: 'Chưa lưu được tổng kết. Phòng vẫn được giữ, hãy thử Kết thúc lại.' });
+        return safeReply(callback)({ success: false, error: 'Chưa lưu được tổng kết. Phòng vẫn được giữ, hãy thử Kết thúc lại.' });
       }
       io.to(room.id).emit('room:ended', summary);
       io.in(room.id).socketsLeave(room.id);
       deleteRoom(room.id);
       io.emit('rooms:updated');
       io.emit('leaderboard:updated');
-      callback?.({ success: true, summary });
+      safeReply(callback)({ success: true, summary });
     });
 
-    socket.on('player:play', ({ currentTime }) => {
+    const play = () => {
       const room = findRoomBySocket(socket.id);
       if (!room) return;
       // Anyone can play/pause
       cancelAutoplay(room);
+      const currentTime = getPlaybackState(room).currentTime;
       updatePlaybackState(room, { isPlaying: true, currentTime });
       prepareAudio(room);
       prepareArtists(room);
+    recordCurrentEasterEgg(room);
       io.to(room.id).emit('room:listeningTime', getListeningTime(room));
       rememberArtist(room, room.queue[room.currentIndex]);
-      socket.to(room.id).emit('player:play', { currentTime });
-    });
+      io.to(room.id).emit('player:play', { currentTime });
+    };
+    socket.on('player:play', play);
 
-    socket.on('player:pause', ({ currentTime }) => {
+    const pause = () => {
       const room = findRoomBySocket(socket.id);
       if (!room) return;
       // Anyone can pause
       cancelAutoplay(room);
+      const currentTime = getPlaybackState(room).currentTime;
       updatePlaybackState(room, { isPlaying: false, currentTime });
       io.to(room.id).emit('room:listeningTime', getListeningTime(room));
       io.to(room.id).emit('player:autoplayChanged', { autoplay: room.autoplay, autoplayLoading: false, autoplayError: '' });
-      socket.to(room.id).emit('player:pause', { currentTime });
-    });
+      io.to(room.id).emit('player:pause', { currentTime });
+    };
+    socket.on('player:pause', pause);
 
-    socket.on('player:seek', ({ currentTime }) => {
+    const seek = (payload) => {
+      const { currentTime } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
       if (!room || room.hostSocketId !== socket.id) return;
+
+      if (!Number.isFinite(currentTime) || currentTime < 0 || currentTime > 604800) return;
 
       cancelAutoplay(room);
       updatePlaybackState(room, { currentTime });
       socket.to(room.id).emit('player:seek', { currentTime });
-    });
+    };
+    socket.on('player:seek', seek);
 
     for (const event of ['player:next', 'player:ended', 'player:errorSkip']) {
-      socket.on(event, (payload = {}) => {
+      socket.on(event, (rawPayload) => {
+        const payload = safeObject(rawPayload);
         const room = findRoomBySocket(socket.id);
         if (!room || room.hostSocketId !== socket.id) return;
         const current = room.queue[room.currentIndex];
         if (!current || (payload.videoId && payload.videoId !== current.videoId)) return;
+        if (event === 'player:ended' && room.playbackMode === 'repeat') {
+          if (Date.now() - (room.lastRepeatEndedAt || 0) < 1500) return;
+          room.lastRepeatEndedAt = Date.now();
+          room.historyPlayback = null;
+          cancelAutoplay(room);
+          updatePlaybackState(room, { isPlaying: true, currentTime: 0 });
+          io.to(room.id).emit('room:listeningTime', getListeningTime(room));
+          io.to(room.id).emit('player:play', { currentTime: 0 });
+          return;
+        }
+        if (event === 'player:errorSkip') {
+          if (room.lastErrorSong === current) return;
+          room.lastErrorSong = current;
+          if ([101, 150].includes(payload.errorCode)) {
+            room.blockedVideoIds ||= new Set();
+            room.blockedVideoIds.add(current.videoId);
+          }
+        }
         console.log('[player:advance]', JSON.stringify({
           roomId: room.id, videoId: current.videoId, event,
           currentTime: Number.isFinite(payload.currentTime) ? payload.currentTime : null,
@@ -304,7 +476,7 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
 
     socket.on('queue:autoAdd', async (callback) => {
       const room = findRoomBySocket(socket.id);
-      if (!room) return callback?.({ success: false, error: 'Bạn chưa ở trong phòng.' });
+      if (!room) return safeReply(callback)({ success: false, error: 'Bạn chưa ở trong phòng.' });
       const result = await addAutomaticSong(room, socket.id, socket.user, {
         recommend, isCurrent: () => getRoom(room.id) === room,
       });
@@ -312,22 +484,25 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
         prepareAudio(room);
         io.to(room.id).emit('queue:updated', { queue: room.queue, currentIndex: room.currentIndex });
       }
-      callback?.(result);
+      safeReply(callback)(result);
     });
 
-    socket.on('queue:add', (song, callback) => {
+    const addSong = (song, callback) => {
+      const reply = safeReply(callback);
       const room = findRoomBySocket(socket.id);
-      if (!room) return callback?.({ success: false });
+      if (!room) return reply({ success: false });
+      const cleanSong = sanitizeSong(song);
+      if (!cleanSong) return reply({ success: false, error: 'Bài hát không hợp lệ.' });
 
       const newSong = {
-        ...song,
+        ...cleanSong,
         addedBy: socket.user.username,
         recommended: false,
       };
 
       const result = addToQueue(room, newSong, socket.user.userId);
-      if (result === 'restricted') return callback?.({ success: false, error: 'Bạn đã bị hạn chế thêm nhạc' });
-      if (!result) return callback?.({ success: false, error: 'Hàng đợi đã đầy' });
+      if (result === 'restricted') return reply({ success: false, error: 'Bạn đã bị hạn chế thêm nhạc' });
+      if (!result) return reply({ success: false, error: 'Hàng đợi đã đầy' });
       prepareAudio(room);
 
       io.to(room.id).emit('queue:updated', {
@@ -339,22 +514,28 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       if (room.queue.length === 1) {
         updatePlaybackState(room, { isPlaying: true, currentTime: 0 });
         prepareArtists(room);
+    recordCurrentEasterEgg(room);
         rememberArtist(room, room.queue[room.currentIndex]);
         io.to(room.id).emit('player:songChanged', {
           playbackState: getPlaybackState(room),
         });
       }
 
-      callback?.({ success: true });
-      console.log(`🎵 ${socket.user.username} added "${song.title}" to queue`);
-    });
+      reply({ success: true });
+      console.log(`🎵 ${socket.user.username} added "${cleanSong.title}" to queue`);
+    };
+    socket.on('queue:add', addSong);
 
-    socket.on('queue:remove', ({ index }, callback) => {
+    socket.on('queue:remove', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { index } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room) return callback?.({ success: false });
+      if (!room) return reply({ success: false });
+      if (isRestricted(room, socket.user.userId)) return reply({ success: false, error: 'Bạn đã bị hạn chế thao tác hàng đợi' });
+      if (!Number.isInteger(index)) return reply({ success: false, error: 'Cannot remove this song' });
 
       const result = removeFromQueue(room, index);
-      if (!result) return callback?.({ success: false, error: 'Cannot remove this song' });
+      if (!result) return reply({ success: false, error: 'Cannot remove this song' });
       prepareAudio(room);
 
       io.to(room.id).emit('queue:updated', {
@@ -362,15 +543,19 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
         currentIndex: room.currentIndex,
       });
 
-      callback?.({ success: true });
+      safeReply(callback)({ success: true });
     });
 
-    socket.on('queue:move', ({ fromIndex, toIndex }, callback) => {
+    socket.on('queue:move', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { fromIndex, toIndex } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room) return callback?.({ success: false });
+      if (!room) return reply({ success: false });
+      if (isRestricted(room, socket.user.userId)) return reply({ success: false, error: 'Bạn đã bị hạn chế thao tác hàng đợi' });
+      if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return reply({ success: false, error: 'Cannot move this song' });
 
       const result = moveInQueue(room, fromIndex, toIndex);
-      if (!result) return callback?.({ success: false, error: 'Cannot move this song' });
+      if (!result) return reply({ success: false, error: 'Cannot move this song' });
       prepareAudio(room);
 
       io.to(room.id).emit('queue:updated', {
@@ -378,31 +563,68 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
         currentIndex: room.currentIndex,
       });
 
-      callback?.({ success: true });
+      safeReply(callback)({ success: true });
     });
 
     // --- AUTOPLAY ---
 
-    socket.on('player:toggleAutoplay', (callback) => {
+    const changeMode = (callback, targetMode) => {
       const room = findRoomBySocket(socket.id);
-      if (!room || room.hostSocketId !== socket.id) return callback?.({ success: false });
+      if (!room || room.hostSocketId !== socket.id) return safeReply(callback)({ success: false });
+      cancelAutoplay(room);
+      cyclePlaybackMode(room, targetMode);
+      prepareAudio(room);
+      publish(room);
+      io.to(room.id).emit('queue:updated', { queue: room.queue, currentIndex: room.currentIndex });
+      safeReply(callback)({ success: true, playbackMode: room.playbackMode });
+    };
+    socket.on('player:cycleMode', callback => changeMode(callback));
+
+    socket.on('queue:addPlaylist', async (callback) => {
+      const room = findRoomBySocket(socket.id);
+      if (!room || room.ending || isRestricted(room, socket.user.userId)) return safeReply(callback)({ success: false, error: 'Chưa thể thêm bài vào phòng.' });
+      try {
+        const { rows } = await pool.query(`SELECT video_id AS "videoId", title, author, thumbnail_url AS thumbnail, duration_seconds AS duration
+          FROM account_favourite_songs WHERE account_id=$1 ORDER BY added_at DESC, video_id LIMIT 201`, [socket.user.userId]);
+        if (!socket.connected || findRoomBySocket(socket.id) !== room || room.ending || isRestricted(room, socket.user.userId)) return safeReply(callback)({ success: false, error: 'Chưa thể thêm bài vào phòng.' });
+        if (!rows.length) return safeReply(callback)({ success: false, error: 'Playlist chưa có bài hát.' });
+        if (rows.length + room.queue.length - Math.max(0, room.currentIndex) > 200) return safeReply(callback)({ success: false, error: 'Hàng đợi không đủ chỗ để thêm toàn bộ playlist (tối đa 200 bài).' });
+        const wasEmpty = room.currentIndex === -1;
+        for (const song of rows) addToQueue(room, { ...song, addedBy: socket.user.username, recommended: false }, socket.user.userId);
+        prepareAudio(room);
+        if (wasEmpty) {
+          updatePlaybackState(room, { isPlaying: true, currentTime: 0 });
+          rememberArtist(room, room.queue[room.currentIndex]);
+          publish(room);
+        }
+        io.to(room.id).emit('queue:updated', { queue: room.queue, currentIndex: room.currentIndex });
+        safeReply(callback)({ success: true, count: rows.length });
+      } catch { safeReply(callback)({ success: false, error: 'Chưa thêm được playlist. Vui lòng thử lại.' }); }
+    });
+
+    const changeAutoplay = (callback) => {
+      const room = findRoomBySocket(socket.id);
+      if (!room || room.hostSocketId !== socket.id) return safeReply(callback)({ success: false });
 
       const autoplay = toggleAutoplay(room);
       if (!autoplay) cancelAutoplay(room);
       room.autoplayError = '';
       io.to(room.id).emit('player:autoplayChanged', { autoplay, autoplayLoading: room.autoplayLoading, autoplayError: '' });
-      callback?.({ success: true, autoplay });
-    });
+      safeReply(callback)({ success: true, autoplay });
+    };
+    socket.on('player:toggleAutoplay', changeAutoplay);
 
     // --- MEMBER MANAGEMENT (Host only) ---
 
-    socket.on('member:kick', ({ targetUserId }, callback) => {
+    socket.on('member:kick', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { targetUserId } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room || room.hostSocketId !== socket.id) return callback?.({ success: false });
-      if (String(targetUserId) === String(room.hostId)) return callback?.({ success: false, error: 'Cannot kick yourself' });
+      if (!room || room.hostSocketId !== socket.id || typeof targetUserId !== 'string' || !targetUserId) return reply({ success: false });
+      if (String(targetUserId) === String(room.hostId)) return safeReply(callback)({ success: false, error: 'Cannot kick yourself' });
 
       const kickedSocketId = kickMember(room, targetUserId);
-      if (!kickedSocketId) return callback?.({ success: false, error: 'Member not found' });
+      if (!kickedSocketId) return safeReply(callback)({ success: false, error: 'Member not found' });
 
       // Force the kicked socket to leave the room
       const kickedSocket = io.sockets.sockets.get(kickedSocketId);
@@ -414,13 +636,15 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       io.to(room.id).emit('member:left', { userId: targetUserId });
       io.to(room.id).emit('member:listUpdated', { members: Array.from(room.members.values()), restricted: Array.from(room.restricted) });
       io.emit('rooms:updated');
-      callback?.({ success: true });
+      safeReply(callback)({ success: true });
     });
 
-    socket.on('member:restrict', ({ targetUserId }, callback) => {
+    socket.on('member:restrict', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { targetUserId } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room || room.hostSocketId !== socket.id) return callback?.({ success: false });
-      if (String(targetUserId) === String(room.hostId)) return callback?.({ success: false });
+      if (!room || room.hostSocketId !== socket.id || typeof targetUserId !== 'string' || !targetUserId) return reply({ success: false });
+      if (String(targetUserId) === String(room.hostId)) return safeReply(callback)({ success: false });
 
       if (isRestricted(room, targetUserId)) {
         unrestrictMember(room, targetUserId);
@@ -429,38 +653,63 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       }
 
       io.to(room.id).emit('member:listUpdated', { members: Array.from(room.members.values()), restricted: Array.from(room.restricted) });
-      callback?.({ success: true, restricted: Array.from(room.restricted) });
+      safeReply(callback)({ success: true, restricted: Array.from(room.restricted) });
     });
 
-    socket.on('member:transferHost', ({ targetUserId }, callback) => {
+    socket.on('member:transferHost', (payload, callback) => {
+      const reply = safeReply(callback);
+      const { targetUserId } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room || room.hostSocketId !== socket.id) return callback?.({ success: false });
-      if (String(targetUserId) === String(room.hostId)) return callback?.({ success: false });
+      if (!room || room.hostSocketId !== socket.id || typeof targetUserId !== 'string' || !targetUserId) return reply({ success: false });
+      if (String(targetUserId) === String(room.hostId)) return safeReply(callback)({ success: false });
 
       const transferred = transferHost(room, targetUserId);
-      if (!transferred) return callback?.({ success: false });
+      if (!transferred) return safeReply(callback)({ success: false });
 
       io.to(room.id).emit('room:hostChanged', { hostId: room.hostId });
       io.to(room.id).emit('member:listUpdated', { members: Array.from(room.members.values()), restricted: Array.from(room.restricted) });
-      callback?.({ success: true });
+      safeReply(callback)({ success: true });
     });
 
     // --- CHAT EVENTS ---
 
-    socket.on('chat:message', ({ text, replyToId } = {}) => {
+    let lastTypingAt = 0;
+    socket.on('chat:typing', (payload) => {
+      const { roomId, typing } = safeObject(payload);
       const room = findRoomBySocket(socket.id);
-      if (!room || typeof text !== 'string' || !text.trim()) return;
+      if (!room || room.ending || room.id !== roomId || typeof typing !== 'boolean') return;
+      if (typing && Date.now() - lastTypingAt < 1000) return;
+      if (typing) lastTypingAt = Date.now();
+      socket.to(room.id).emit('chat:typing', { roomId: room.id, socketId: socket.id,
+        userId: String(socket.user.userId), username: socket.user.username, typing });
+    });
+
+    socket.on('chat:message', (payload, callback) => {
+      const { text, replyToId, attachmentId, requestId, roomId } = safeObject(payload);
+      const reply = result => { if (typeof callback === 'function') callback(result); };
+      const room = findRoomBySocket(socket.id);
+      if (!room || (roomId && room.id !== roomId)) return reply({ success: false, error: 'Đang kết nối lại với phòng. Hãy thử lại.', code: 'ROOM_NOT_JOINED' });
+      if (!room || room.ending || typeof text !== 'string' || (!text.trim() && !attachmentId)) return reply({ success: false, error: 'Nhập tin nhắn hoặc chọn ảnh/video.' });
+      if (requestId !== undefined && (typeof requestId !== 'string' || !/^[0-9a-f-]{36}$/i.test(requestId))) return reply({ success: false, error: 'Yêu cầu không hợp lệ.' });
+      const previous = requestId && room.messages.find(message => message.requestId === requestId && message.userId === String(socket.user.userId));
+      if (previous) return reply({ success: true });
+      const attachment = attachmentId ? claimAttachment(attachmentId, room, socket.user.userId) : null;
+      if (attachmentId && !attachment) return reply({ success: false, error: 'Tệp đã hết hạn. Hãy chọn lại tệp.', code: 'ATTACHMENT_EXPIRED' });
 
       const original = typeof replyToId === 'string' ? room.messages.find(message => message.id === replyToId) : null;
 
       const message = {
         id: randomUUID(),
+        ...(requestId ? { requestId } : {}),
+        ...(attachment ? { attachment } : {}),
         userId: String(socket.user.userId),
         hearts: [],
         username: socket.user.username,
         isAdmin: !!socket.user.isAdmin,
+        equippedBadge: socket.user.equippedBadge,
+        nameColor: socket.user.nameColor,
         text: text.trim().slice(0, 500),
-        replyTo: original ? { id: original.id, username: original.username, text: original.text } : null,
+        replyTo: original ? { id: original.id, userId: original.userId, username: original.username, nameColor: original.nameColor || '', text: original.text || (original.attachment?.type.startsWith('video/') ? 'Video' : 'Ảnh') } : null,
         timestamp: Date.now(),
       };
 
@@ -472,10 +721,48 @@ function setupSocket(io, { recommend, persistSession = async () => {}, artistMet
       changed();
 
       io.to(room.id).emit('chat:message', message);
+      socket.to(room.id).emit('chat:typing', { roomId: room.id, socketId: socket.id,
+        userId: String(socket.user.userId), username: socket.user.username, typing: false });
+      reply({ success: true });
+      const currentSong = room.queue[room.currentIndex];
+      const executeRoomAction = async (action, args) => {
+        if (!socket.connected || findRoomBySocket(socket.id) !== room || room.ending) return { success: false, error: 'Người gọi không còn ở trong phòng.' };
+        if (action === 'add_music') {
+          let result;
+          addSong(args.song, value => { result = value; });
+          return result;
+        }
+        if (!['play', 'pause', 'skip', 'seek', 'set_mode', 'set_autoplay'].includes(action)) return { success: false, error: 'Thao tác không hợp lệ.' };
+        if (!['play', 'pause'].includes(action) && room.hostSocketId !== socket.id) return { success: false, error: 'Chỉ chủ phòng có quyền thực hiện thao tác này.' };
+        if (['play', 'pause', 'skip', 'seek'].includes(action) && (!currentSong || room.queue[room.currentIndex] !== currentSong)) return { success: false, error: 'Bài đang phát đã thay đổi hoặc chưa có bài hát. Hãy yêu cầu lại.' };
+        if (action === 'play') play();
+        else if (action === 'pause') pause();
+        else if (action === 'skip') {
+          if (room.autoplayRequest && room.currentIndex + 1 >= room.queue.length) return { success: false, error: 'Đang chờ tìm bài tiếp theo.' };
+          await advance(room);
+          return { success: room.queue[room.currentIndex] !== currentSong, currentSong: room.queue[room.currentIndex]?.title || null,
+            error: room.queue[room.currentIndex] === currentSong ? 'Không có bài tiếp theo để chuyển.' : undefined };
+        } else if (action === 'seek') {
+          if (!Number.isFinite(args.seconds) || args.seconds < 0 || args.seconds > 604800) return { success: false, error: 'Thời gian tua không hợp lệ.' };
+          seek({ currentTime: args.seconds });
+          io.to(socket.id).emit('player:seek', { currentTime: args.seconds });
+        } else if (action === 'set_mode') {
+          if (!['off', 'repeat', 'shuffle'].includes(args.mode)) return { success: false, error: 'Chế độ không hợp lệ.' };
+          let result;
+          changeMode(value => { result = value; }, args.mode);
+          return result;
+        } else if (action === 'set_autoplay') {
+          if (typeof args.enabled !== 'boolean') return { success: false, error: 'Trạng thái tự động phát không hợp lệ.' };
+          if (room.autoplay !== args.enabled) changeAutoplay();
+        }
+        return { success: true, action, autoplay: room.autoplay, isPlaying: room.isPlaying };
+      };
+      void replyToEcho(io, room, message, executeRoomAction).catch(() => console.warn('[echo] Reply failed'));
     });
 
     for (const action of ['edit', 'delete', 'heart']) {
-      socket.on(`chat:${action}`, (payload = {}, callback) => {
+      socket.on(`chat:${action}`, (rawPayload, callback) => {
+        const payload = safeObject(rawPayload);
         const reply = result => { if (typeof callback === 'function') callback(result); };
         const room = findRoomBySocket(socket.id);
         const message = room?.messages.find(item => item.id === payload?.messageId);
@@ -522,6 +809,8 @@ function handleLeaveRoom(socket, io, options) {
   if (!room) return;
 
   const roomId = room.id;
+  socket.to(roomId).emit('chat:typing', { roomId, socketId: socket.id,
+    userId: String(socket.user.userId), username: socket.user.username, typing: false });
   const previousHostId = room.hostId;
   const result = leaveRoom(roomId, socket.id, options);
   if (!room.members.size) cancelAutoplay(room);

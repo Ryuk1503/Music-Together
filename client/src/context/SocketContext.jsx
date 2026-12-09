@@ -33,6 +33,7 @@ export function SocketProvider({ children }) {
     });
     const renewed = () => newSocket.connect();
     newSocket.on('account:idUpdated', ({ publicId }) => updateUser(current => current ? { ...current, publicId } : current));
+    newSocket.on('account:badgeUpdated', ({ userId, equippedBadge }) => updateUser(current => current?.id === userId ? { ...current, equippedBadge } : current));
     window.addEventListener('session-renewed', renewed);
 
     setSocket(newSocket);

@@ -1,18 +1,31 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Music, LogOut, Crown, Mail } from 'lucide-react';
+import { LogOut, Mail, Snowflake } from 'lucide-react';
+import BadgeIcon from './BadgeIcon';
+import { isChristmasEnabled, setChristmasEnabled } from './ChristmasOverlay';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import api from '../api';
 import MailboxModal from './MailboxModal';
 
-export default function SiteHeader() {
+export default function SiteHeader({ onLogin, companion }) {
   const { user, logout } = useAuth();
   const socket = useSocket();
   const [accountMenu, setAccountMenu] = useState(false);
   const [mailboxOpen, setMailboxOpen] = useState(false);
   const [hasUnread, setHasUnread] = useState(false);
+  const [christmasOn, setChristmasOn] = useState(isChristmasEnabled);
   const menuRef = useRef(null);
+
+  useEffect(() => {
+    const sync = (e) => setChristmasOn(typeof e?.detail === 'boolean' ? e.detail : isChristmasEnabled());
+    window.addEventListener('ytm:christmas-toggle', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('ytm:christmas-toggle', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -26,19 +39,25 @@ export default function SiteHeader() {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
-    api.get('/announcements')
+    if (!user || companion) return;
+    let active = true;
+    const check = () => api.get('/announcements')
       .then(({ data }) => {
-        const list = data.announcements || [];
-        if (list.length > 0) {
-          const lastRead = Number(localStorage.getItem('ytm_last_read_announcement_id') || 0);
-          if (Number(list[0].id) > lastRead) {
-            setHasUnread(true);
-          }
-        }
+        if (!active) return;
+        let dismissed = [];
+        try { dismissed = JSON.parse(localStorage.getItem(`ytm_dismissed_announcements:${user.id}`) || '[]'); } catch {}
+        const list = (data.announcements || []).filter(item => !dismissed.includes(String(item.id)));
+        const lastRead = localStorage.getItem(`ytm_last_read_announcement_id:${user.id}`);
+        setHasUnread(!!list.length && String(list[0].id) !== lastRead);
       })
       .catch(() => {});
-  }, [user]);
+    const visible = () => { if (document.visibilityState === 'visible') check(); };
+    check();
+    const timer = setInterval(visible, 30000);
+    socket?.on('connect', check);
+    document.addEventListener('visibilitychange', visible);
+    return () => { active = false; clearInterval(timer); socket?.off('connect', check); document.removeEventListener('visibilitychange', visible); };
+  }, [user?.id, socket, companion]);
 
   useEffect(() => {
     if (!socket) return;
@@ -51,29 +70,29 @@ export default function SiteHeader() {
     return () => socket.off('announcement:new', onNew);
   }, [socket, mailboxOpen]);
 
-  const handleReadLatest = (latestId) => {
+  const handleReadLatest = useCallback((latestId) => {
     if (latestId) {
-      localStorage.setItem('ytm_last_read_announcement_id', String(latestId));
+      localStorage.setItem(`ytm_last_read_announcement_id:${user?.id}`, String(latestId));
       setHasUnread(false);
     }
-  };
+  }, [user?.id]);
+  const BrandLink = companion ? 'a' : Link;
 
   return (
     <>
       <header className="bg-dark-800 border-b border-dark-500">
         <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
-          <Link to="/" className="flex items-center gap-3" aria-label="YTM Together - Trang chủ">
-            <div className="w-10 h-10 bg-primary-600/20 rounded-xl flex items-center justify-center">
-              <Music className="w-5 h-5 text-primary-400" />
-            </div>
+          <BrandLink {...(companion ? { href: companion.home } : { to: '/' })} className="flex items-center gap-3" aria-label={`${companion?.name || 'Music Together'} - Trang chủ`}>
+            {companion ? <span className="together-brand-mark" aria-hidden="true">{companion.icon}</span>
+              : <img src="/music-together-logo.png" alt="" className="w-10 h-10 rounded-xl shrink-0" />}
             <div>
-              <h1 className="text-lg font-bold text-white">YTM Together</h1>
+              <h1 className="text-lg font-bold text-white">{companion?.name || 'Music Together'}</h1>
             </div>
-          </Link>
+          </BrandLink>
 
-          <div ref={menuRef} className="flex items-center gap-2 sm:gap-3">
+          {user ? <div ref={menuRef} className="flex items-center gap-2 sm:gap-3">
             {/* Mailbox button */}
-            <div className="relative">
+            {!companion && <div className="relative">
               <button
                 type="button"
                 onClick={() => { setMailboxOpen(true); setAccountMenu(false); }}
@@ -86,7 +105,25 @@ export default function SiteHeader() {
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full animate-pulse ring-2 ring-dark-800" />
                 )}
               </button>
-            </div>
+            </div>}
+
+            {/* Christmas snow & lights toggle */}
+            {!companion && (
+              <button
+                type="button"
+                onClick={() => setChristmasEnabled(!christmasOn)}
+                aria-pressed={christmasOn}
+                title={christmasOn ? 'Tắt hiệu ứng Giáng Sinh' : 'Bật hiệu ứng Giáng Sinh'}
+                aria-label={christmasOn ? 'Tắt hiệu ứng Giáng Sinh' : 'Bật hiệu ứng Giáng Sinh'}
+                className={`p-2 rounded-lg transition ${
+                  christmasOn
+                    ? 'text-sky-300 bg-sky-400/10 hover:bg-sky-400/20'
+                    : 'text-dark-200 hover:text-white hover:bg-dark-600'
+                }`}
+              >
+                <Snowflake size={18} />
+              </button>
+            )}
 
             {/* Account greeting & menu */}
             <div className="relative">
@@ -96,14 +133,15 @@ export default function SiteHeader() {
                 onClick={() => setAccountMenu(!accountMenu)}
                 className="text-sm text-dark-100 rounded-lg p-1 hover:bg-dark-600"
               >
-                Xin chào, <span className="text-white font-medium">{user?.username}</span> {user?.isAdmin && <Crown size={16} aria-label="Quản trị viên" className="inline-block align-middle text-amber-300 fill-amber-300/20" />}
+                Xin chào, <span className="text-white font-medium">{user?.username}</span> <BadgeIcon badge={user?.equippedBadge} isAdmin={user?.isAdmin} size={16} />
               </button>
               {accountMenu && (
                 <div className="absolute right-0 top-full z-30 mt-2 w-44 rounded-lg border border-dark-500 bg-dark-700 p-1 shadow-xl">
                   <button onClick={() => { setAccountMenu(false); navigate('/profile'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Hồ sơ</button>
                   <button onClick={() => { setAccountMenu(false); navigate('/inventory'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Túi đồ</button>
+                  {!companion && <button onClick={() => { setAccountMenu(false); navigate('/favourites'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Playlist</button>}
                   <button onClick={() => { setAccountMenu(false); navigate('/shop'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Shop</button>
-                  {user?.isAdmin && <button onClick={() => { setAccountMenu(false); navigate('/admin'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Admin</button>}
+                  {!companion && user?.isAdmin && <button onClick={() => { setAccountMenu(false); navigate('/admin'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Admin</button>}
                 </div>
               )}
             </div>
@@ -115,7 +153,13 @@ export default function SiteHeader() {
             >
               <LogOut size={18} />
             </button>
-          </div>
+          </div> : <button
+            type="button"
+            onClick={onLogin}
+            className="px-4 py-2 rounded-lg border border-dark-400 text-sm font-medium text-white hover:bg-dark-600"
+          >
+            Đăng nhập
+          </button>}
         </div>
       </header>
 

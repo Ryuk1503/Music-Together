@@ -26,7 +26,7 @@ public class MusicControlsPlugin extends Plugin {
     public void update(PluginCall call) {
         Intent intent = new Intent(getContext(), MusicService.class);
         intent.setAction(MusicService.ACTION_UPDATE);
-        intent.putExtra("title", call.getString("title", "YouTube Music Together"));
+        intent.putExtra("title", call.getString("title", "Music Together"));
         intent.putExtra("artist", call.getString("artist", ""));
         intent.putExtra("playing", call.getBoolean("playing", false));
         intent.putExtra("buffering", call.getBoolean("buffering", false));

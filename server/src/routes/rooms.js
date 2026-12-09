@@ -12,8 +12,8 @@ router.get('/:roomId/members/:userId/profile', authenticateToken, async (req,res
   if (!members.some(member => member.userId === req.user.userId)) return res.status(403).json({error:'Bạn cần ở trong phòng để xem hồ sơ.'});
   if (!members.some(member => member.userId === req.params.userId)) return res.status(404).json({error:'Thành viên đã rời phòng.'});
   try {
-    const { rows } = await pool.query(`SELECT a.id, a.username AS display_name, a.public_id, a.is_admin,
-      COALESCE(p.bio,'') AS bio, COALESCE(p.avatar_url,'') AS avatar_url,
+    const { rows } = await pool.query(`SELECT a.id, a.username AS display_name, a.public_id, a.is_admin, a.equipped_badge,
+      COALESCE(p.name_color,'') AS name_color, COALESCE(p.bio,'') AS bio, COALESCE(p.avatar_url,'') AS avatar_url,
       COALESCE(p.cover_url,'') AS cover_url, COALESCE(p.notes,0)::text AS notes
       FROM accounts a LEFT JOIN account_profiles p ON p.id=a.id WHERE a.id=$1`, [req.params.userId]);
     if (!rows[0]) return res.status(404).json({error:'Không tìm thấy hồ sơ.'});

@@ -14,6 +14,13 @@ function parseArtistMetadata(data) {
   if (!channelNames.length && author) channelNames.push(author);
   return { title, author, channelNames };
 }
+function parseLoudnessDb(html) {
+  if (typeof html !== 'string') return null;
+  const match = html.match(/"loudnessDb"\s*:\s*(-?\d+(?:\.\d+)?)/);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) && value >= -40 && value <= 40 ? value : null;
+}
 async function getArtistMetadata(videoId) {
   if (!/^[\w-]{11}$/.test(videoId)) throw Error('Invalid video ID');
   const old = cache.get(videoId);
@@ -21,7 +28,8 @@ async function getArtistMetadata(videoId) {
   const promise = (async () => {
     const response = await fetchSearchPage(`https://www.youtube.com/watch?v=${videoId}&hl=vi&gl=VN`, { signal: AbortSignal.timeout(6000) });
     if (!response.ok) throw Error(`YouTube HTTP ${response.status}`);
-    return parseArtistMetadata(extractInitialData(await response.text()));
+    const html = await response.text();
+    return { ...parseArtistMetadata(extractInitialData(html)), loudnessDb: parseLoudnessDb(html) };
   })();
   cache.set(videoId, { promise, expires: Date.now() + 30 * 60 * 1000 });
   if (cache.size > 200) cache.delete(cache.keys().next().value);
@@ -41,4 +49,4 @@ async function finalizeArtistListening(room) {
   }
   room.artistListening = artists;
 }
-module.exports = { parseArtistMetadata, prepareArtistMetadata, finalizeArtistListening };
+module.exports = { parseArtistMetadata, parseLoudnessDb, prepareArtistMetadata, finalizeArtistListening };
