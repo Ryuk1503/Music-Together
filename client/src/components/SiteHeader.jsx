@@ -141,6 +141,7 @@ export default function SiteHeader({ onLogin, companion }) {
                   <button onClick={() => { setAccountMenu(false); navigate('/inventory'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Túi đồ</button>
                   {!companion && <button onClick={() => { setAccountMenu(false); navigate('/favourites'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Playlist</button>}
                   <button onClick={() => { setAccountMenu(false); navigate('/shop'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Shop</button>
+                  {companion?.adminUrl && user?.isAdmin && <a href={companion.adminUrl} className="block w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Admin</a>}
                   {!companion && user?.isAdmin && <button onClick={() => { setAccountMenu(false); navigate('/admin'); }} className="w-full rounded px-3 py-2 text-left text-sm text-white hover:bg-dark-500">Admin</button>}
                 </div>
               )}

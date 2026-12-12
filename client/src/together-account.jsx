@@ -18,6 +18,7 @@ const companion = {
   name: brand === 'boardgame' ? 'Boardgame Together' : 'Movie Together',
   icon: brand === 'boardgame' ? <Dices size={22} /> : <Film size={22} />,
   home: `${base}/`,
+  adminUrl: brand === 'movie' ? `${base}/admin` : undefined,
 };
 api.defaults.baseURL = `${base}/account-ui/api`;
 document.documentElement.dataset.togetherBrand = brand;
