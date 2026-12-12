@@ -1,5 +1,6 @@
 import { useState, useEffect , useRef } from 'react';
 import VideoPanel from './VideoPanel';
+import useSeekBar from '../hooks/useSeekBar';
 import {
   Play,
   Pause,
@@ -34,6 +35,7 @@ function formatTime(seconds) {
 export default function Player({
   showVideoAt,
   currentSong,
+  playbackId = currentSong?.queueId ?? currentSong?.videoId,
   isPlaying,
   currentTime,
   duration,
@@ -56,18 +58,14 @@ export default function Player({
   onToggleHideVideo,
 }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
-  const safeProgress = Math.max(0, Math.min(100, Number.isFinite(progress) ? progress : 0));
+  const { input, seconds, progress: safeProgress } = useSeekBar({
+    playbackId: isHost && !isFullscreen ? playbackId : null, currentTime, duration, onSeek,
+  });
   const isChristmasSong = Boolean(currentSong && (currentSong.easterEgg === 'christmas' || CHRISTMAS_EASTER_EGG_IDS.has(currentSong.videoId)));
 
   useEffect(() => {
     if (!currentSong || hideVideo) setIsFullscreen(false);
   }, [currentSong, hideVideo]);
-
-  const handleSeekChange = (e) => {
-    const newTime = (parseFloat(e.target.value) / 100) * duration;
-    onSeek(newTime);
-  };
 
   const handleVolumeChange = (e) => {
     const v = parseFloat(e.target.value) / 100;
@@ -88,6 +86,7 @@ export default function Player({
       {!hideVideo && <div className={`relative mx-auto aspect-video min-h-[200px] max-h-[240px] bg-black rounded-xl overflow-hidden mb-5 ${currentSong ? 'cursor-pointer group' : ''}`}
         onClick={() => { if (currentSong) setIsFullscreen(true); }}>
         {currentSong ? <VideoPanel
+          playbackId={playbackId}
           showVideoAt={showVideoAt} duration={duration} currentTime={currentTime}
           isFullscreen={isFullscreen} onCloseFullscreen={() => setIsFullscreen(false)}
           currentSong={currentSong} isPlaying={isPlaying} volume={volume} isHost={isHost}
@@ -173,33 +172,27 @@ export default function Player({
               </div>
             </div>
             <input
-              type="range"
-              min="0"
-              max="100"
-              step="0.1"
-              value={safeProgress}
-              onChange={handleSeekChange}
-              disabled={!isHost || !currentSong}
+              key={playbackId}
+              {...input}
+              aria-valuetext={formatTime(seconds)}
               aria-label="Thanh thời gian bài hát Giáng Sinh"
               className="christmas-seek-input absolute inset-0 w-full h-full opacity-0 cursor-pointer disabled:cursor-default z-20"
             />
           </div>
         ) : (
           <input
-            type="range"
-            min="0"
-            max="100"
-            value={progress}
-            onChange={handleSeekChange}
-            disabled={!isHost || !currentSong}
+            key={playbackId}
+            {...input}
+            aria-label="Tua bài hát"
+            aria-valuetext={formatTime(seconds)}
             className="w-full h-1 disabled:opacity-40"
             style={{
-              background: `linear-gradient(to right, #5c7cfa ${progress}%, #373a40 ${progress}%)`,
+              background: `linear-gradient(to right, #5c7cfa ${safeProgress}%, #373a40 ${safeProgress}%)`,
             }}
           />
         )}
         <div className="flex justify-between text-xs text-dark-200 mt-1">
-          <span>{formatTime(currentTime)}</span>
+          <span>{formatTime(seconds)}</span>
           <span>{formatTime(duration)}</span>
         </div>
       </div>

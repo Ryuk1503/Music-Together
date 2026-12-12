@@ -26,6 +26,8 @@ async function initAccounts(db) {
       last_heard_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (account_id, playback_id)
     );
+    ALTER TABLE account_music_playbacks
+      ADD COLUMN IF NOT EXISTS personalization_eligible BOOLEAN NOT NULL DEFAULT TRUE;
     CREATE INDEX IF NOT EXISTS account_music_playbacks_video_idx
       ON account_music_playbacks (account_id, video_id);
     CREATE TABLE IF NOT EXISTS account_listening_intervals (

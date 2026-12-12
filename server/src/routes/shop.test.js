@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { Pool } = require('pg');
 const express = require('express');
 const { initAccounts } = require('../utils/accounts');
+const { initChristmasEasterEggs } = require('../utils/christmasEasterEgg');
 
 test('shop transactions: authentication, prices, atomic inventory, retries, ID uniqueness, fixed wallet and account isolation', { skip: !process.env.TEST_DATABASE_URL }, async () => {
   const schema = 'shop_test_' + Date.now();
@@ -17,6 +18,7 @@ test('shop transactions: authentication, prices, atomic inventory, retries, ID u
     db = new Pool({ ...config, options: `-c search_path=${schema}` });
     dbModule.pool = db;
     await initAccounts(db);
+    await initChristmasEasterEggs(db);
     const auth = require('../middleware/auth');
     process.env.NODE_ENV = 'test';
     const app = express(); app.use(express.json()); app.use(auth.csrfGuard); app.use('/shop', require('./shop'));
@@ -43,7 +45,9 @@ test('shop transactions: authentication, prices, atomic inventory, retries, ID u
     const balance = async user => (await db.query('SELECT notes FROM account_profiles WHERE id=$1', [user.id])).rows[0].notes;
     assert.equal((await call(null, '')).status, 401);
     assert.equal((await call(a, '/buy', buy(), false)).status, 403);
-    assert.equal((await call(a, '')).body.items[0].price, 30);
+    const catalog = await call(a, '');
+    assert.equal(catalog.status, 200);
+    assert.equal(catalog.body.items.find(item => item.id === 'id-change-card').price, 30);
     assert.equal((await call(poor, '/buy', buy())).status, 400);
     assert.equal((await call(poor, '/use', use('new-poor'))).status, 400);
     const request = { ...buy(), price: 0, accountId: b.id };

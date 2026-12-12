@@ -24,11 +24,11 @@ test('early database preparation shares one lookup with track end and records fa
  assert.equal(calls,1);assert.equal(room.currentIndex,1);
  assert.deepEqual(room.fallbackVideoIds,['bbbbbbbbbbb']);
 });
-test('early preparation excludes only three recent songs and never changes artists',async t=>{
+test('early preparation excludes all songs played in the session',async t=>{
  const room=roomFor(t);room.recentVideoIds=['ddddddddddd','ccccccccccc','bbbbbbbbbbb'];
  const candidates=['aaaaaaaaaaa','bbbbbbbbbbb','ccccccccccc','ddddddddddd'].map(videoId=>({videoId,author:'Artist'}));
  await prepareQueueEnd(room,{now:2000,recommend:async()=>[{videoId:'eeeeeeeeeee',author:'Other'},...candidates]});
- assert.equal(room.queue.at(-1).videoId,'ddddddddddd');
+ assert.equal(room.queue.length,1);
 });
 test('starts at ten seconds remaining, queues once, and leaves current playback intact', async t => {
   const room = roomFor(t); let requests = 0, notices = 0;

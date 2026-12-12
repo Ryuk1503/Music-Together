@@ -25,7 +25,7 @@ async function getSearchHistory(accountId, query, database = pool) {
     WITH matching AS (
       SELECT *, artist_key <> '' AND artist_key = $3 AS artist_match, search_title = $2 AS title_match
       FROM account_music_playbacks
-      WHERE account_id = $1 AND (
+      WHERE account_id = $1 AND personalization_eligible AND (
         strpos(' ' || search_title || ' ', ' ' || $2 || ' ') > 0 OR (artist_key <> '' AND artist_key = $3)
       )
     ), ranked AS (
@@ -55,14 +55,14 @@ async function getRoomHistory(accounts, database) {
     WITH ranked AS (
       SELECT account_id, video_id, count(*) AS plays, max(last_heard_at) AS last_heard,
         row_number() OVER (PARTITION BY account_id ORDER BY count(*) DESC, max(last_heard_at) DESC, video_id) AS rank
-      FROM account_music_playbacks WHERE account_id = ANY($1::uuid[])
+      FROM account_music_playbacks WHERE account_id = ANY($1::uuid[]) AND personalization_eligible
       GROUP BY account_id, video_id
     )
     SELECT r.account_id AS "accountId", r.video_id AS "videoId", r.plays, m.title, m.author,
       m.artist_key AS "artistKey", m.duration_seconds AS duration
     FROM ranked r CROSS JOIN LATERAL (
       SELECT title, author, artist_key, duration_seconds FROM account_music_playbacks m
-      WHERE m.account_id = r.account_id AND m.video_id = r.video_id
+      WHERE m.account_id = r.account_id AND m.video_id = r.video_id AND m.personalization_eligible
       ORDER BY last_heard_at DESC, playback_id LIMIT 1
     ) m WHERE r.rank <= 100`, [accounts]);
   return rows;

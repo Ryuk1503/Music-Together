@@ -34,8 +34,8 @@ test('database fallback walks rankings, resumes artist filtering, and survives q
     assert.equal(room.autoplayError, '');
   }
   await step(async () => []);
-  assert.equal(room.queue[room.currentIndex].videoId, 'bbbbbbbbbbb');
-  assert.deepEqual(room.fallbackVideoIds, ['bbbbbbbbbbb']);
+  assert.equal(room.queue[room.currentIndex].videoId, 'eeeeeeeeeee');
+  assert.equal(room.isPlaying, false);
 });
 
 test('database SQL counts qualified plays, orders ties, excludes recent/queued and advances past used songs', { skip: !process.env.TEST_DATABASE_URL }, async () => {
@@ -120,14 +120,14 @@ test('history survives queue trimming and unplayed queued artists are not favore
   assert.equal(room.queue[room.currentIndex].videoId,'ddddddddddd');
 });
 
-test('excludes current plus two previous songs and upcoming queue, but allows older songs', () => {
+test('excludes the whole session, including songs already trimmed from the queue', () => {
   const current = song('d', 'Artist');
-  const room = { queue: ['a','b','c','d','e'].map(id => song(id, 'Artist')), currentIndex: 3, recentVideoIds: ['a','b','c'] };
-  assert.deepEqual([...recommendationExclusions(room,current)], ['b','c','d','e']);
+  const room = { queue: ['a','b','c','d','e'].map(id => song(id, 'Artist')), currentIndex: 3,
+    recentVideoIds: ['a','b','c'], songListening: new Map([['older', {}]]) };
+  assert.deepEqual([...recommendationExclusions(room,current)], ['a','b','c','d','older','e']);
   room.recentVideoIds.push('d');
-  assert.deepEqual([...recommendationExclusions(room,current)], ['b','c','d','e']);
   room.queue = [current]; room.currentIndex = 0;
-  assert.deepEqual([...recommendationExclusions(room,current)], ['b','c','d']);
+  assert.deepEqual([...recommendationExclusions(room,current)], ['a','b','c','d','older']);
 });
 test('unplayable videos do not pollute session artist history',async t=>{
   const room=createRoom({name:'Artist test',host:{socketId:'host',userId:'host'}});

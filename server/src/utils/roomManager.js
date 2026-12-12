@@ -1,10 +1,30 @@
 const { randomUUID: uuidv4 } = require('node:crypto');
-const { getListeningTime } = require('./listeningTime');
+const { getListeningTime: countListeningTime } = require('./listeningTime');
 
 // In-memory room storage
 const rooms = new Map();
 const EMPTY_ROOM_TTL = 10 * 60 * 1000;
 const HOST_RECONNECT_GRACE = 30000;
+function durationSeconds(value) {
+  if (Number.isFinite(value)) return value > 0 ? value : 0;
+  if (typeof value !== 'string' || !/^\d+(?::[0-5]\d){0,2}$/.test(value)) return 0;
+  const seconds = value.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+  return Number.isFinite(seconds) ? seconds : 0;
+}
+
+// The room clock can cross the track boundary between ticks. During host
+// recovery there is no player to send ENDED, so don't credit the overrun.
+function getListeningTime(room) {
+  const song = room.queue[room.currentIndex];
+  if (!room.isPlaying || room.hostSocketId || !song) return countListeningTime(room);
+  const duration = room.audioClock?.song === song ? room.audioClock.duration : durationSeconds(song.duration);
+  const now = Date.now();
+  const boundary = room.lastSyncedAt + (duration - room.currentTime) * 1000;
+  if (!duration || boundary >= now) return countListeningTime(room, now);
+  const snapshot = countListeningTime(room, Math.max(room.listeningUpdatedAt, boundary));
+  room.listeningUpdatedAt = now;
+  return snapshot;
+}
 let changeObserver = null;
 
 // Lets roomPersistence snapshot the in-memory state, which is the only copy of
@@ -27,6 +47,8 @@ function createRoom({ name, password, host }) {
     members: new Map(), // socketId -> { userId, username }
     restricted: new Set(), // Set of userId strings that can't add songs
     queue: [], // [{ videoId, title, thumbnail, duration, addedBy }]
+    queueVersion: 0,
+    playbackId: null,
     currentIndex: -1,
     isPlaying: false,
     listenedMs: 0,
@@ -59,7 +81,7 @@ function getAllRooms() {
       id,
       name: room.name,
       hasPassword: !!room.password,
-      memberCount: room.members.size,
+      memberCount: new Set(Array.from(room.members.values(), member => member.userId)).size,
       listeningTime: getListeningTime(room),
       currentSong: room.currentIndex >= 0 ? room.queue[room.currentIndex] : null,
       createdAt: room.createdAt,
@@ -174,6 +196,8 @@ function getPlaybackState(room) {
     currentTime += (Date.now() - room.lastSyncedAt) / 1000;
   }
   return {
+    queueVersion: room.queueVersion,
+    playbackId: room.playbackId,
     currentIndex: room.currentIndex,
     currentSong: room.currentIndex >= 0 ? room.queue[room.currentIndex] : null,
     isPlaying: room.isPlaying,
@@ -189,19 +213,34 @@ function getPlaybackState(room) {
 
 function updatePlaybackState(room, { isPlaying, currentTime }) {
   getListeningTime(room);
+  const now = Date.now();
+  // Freeze the extrapolated position, including stops for autoplay and session close.
+  if (room.isPlaying && currentTime === undefined) {
+    room.currentTime += Math.max(0, now - room.lastSyncedAt) / 1000;
+  }
   if (currentTime !== undefined) room.currentTime = currentTime;
   if (isPlaying !== undefined) room.isPlaying = isPlaying;
-  room.lastSyncedAt = Date.now();
+  room.lastSyncedAt = now;
   changed();
 }
 
+function newPlayback(room) {
+  room.playbackId = uuidv4();
+  room.finished = false;
+  room.audioClock = null;
+  room.historyPlayback = null;
+  room.lastErrorSong = null;
+}
+
 function addToQueue(room, song, userId) {
+  if (userId && room.restricted.has(String(userId))) return 'restricted';
   if (room.queue.length >= MAX_QUEUE_SIZE && room.currentIndex > 0) {
     room.queue.splice(0, room.currentIndex);
     room.currentIndex = 0;
   }
   if (room.queue.length >= MAX_QUEUE_SIZE) return null;
-  if (userId && room.restricted.has(String(userId))) return 'restricted';
+  song = { ...song, queueId: uuidv4() };
+  room.queueVersion++;
   if (room.playbackMode === 'shuffle') {
     const first = room.currentIndex + 1;
     room.queue.splice(first + Math.floor(Math.random() * (room.queue.length - first + 1)), 0, song);
@@ -215,6 +254,7 @@ function addToQueue(room, song, userId) {
   // If nothing is playing, start playing this song
   if (room.currentIndex === -1) {
     room.currentIndex = 0;
+    newPlayback(room);
     room.isPlaying = false;
     room.currentTime = 0;
     room.lastSyncedAt = Date.now();
@@ -227,6 +267,7 @@ function removeFromQueue(room, index) {
   if (index <= room.currentIndex) return null; // Can't remove current or past songs
   if (index < 0 || index >= room.queue.length) return null;
   room.queue.splice(index, 1);
+  room.queueVersion++;
   changed();
   return room.queue;
 }
@@ -235,6 +276,8 @@ function nextSong(room) {
   getListeningTime(room);
   if (room.currentIndex + 1 < room.queue.length) {
     room.currentIndex++;
+    room.queueVersion++;
+    newPlayback(room);
     room.currentTime = 0;
     room.isPlaying = true;
     room.lastSyncedAt = Date.now();
@@ -260,6 +303,7 @@ function cyclePlaybackMode(room, targetMode) {
   const previous = room.playbackMode;
   room.playbackMode = targetMode ?? (room.playbackMode === 'repeat' ? 'shuffle' : room.playbackMode === 'shuffle' ? 'off' : 'repeat');
   if (room.playbackMode === 'shuffle' && previous !== 'shuffle') {
+    room.queueVersion++;
     const first = room.currentIndex + 1;
     for (let i = room.queue.length - 1; i > first; i--) {
       const j = first + Math.floor(Math.random() * (i - first + 1));
@@ -279,6 +323,7 @@ function moveInQueue(room, fromIndex, toIndex) {
 
   const [song] = room.queue.splice(fromIndex, 1);
   room.queue.splice(toIndex, 0, song);
+  room.queueVersion++;
   changed();
   return room.queue;
 }
@@ -292,6 +337,9 @@ module.exports = {
   findRoomBySocket,
   deleteRoom,
   getPlaybackState,
+  durationSeconds,
+  getListeningTime,
+  newPlayback,
   updatePlaybackState,
   addToQueue,
   removeFromQueue,
@@ -365,6 +413,9 @@ function serializeRoom(room) {
     participants: [...room.participants],
     restricted: [...room.restricted],
     queue: room.queue,
+    queueVersion: room.queueVersion,
+    playbackId: room.playbackId,
+    finished: room.finished,
     currentIndex: room.currentIndex,
     isPlaying: room.isPlaying,
     currentTime: room.currentTime,
@@ -400,7 +451,7 @@ function pairs(value) {
 function restoreRoom(entry) {
   const queue = (Array.isArray(entry.queue) ? entry.queue : [])
     .filter(song => song && typeof song.videoId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(song.videoId))
-    .map(song => ({ ...song }));
+    .map(song => ({ ...song, queueId: song.queueId || uuidv4() }));
   const lastSyncedAt = Number(entry.lastSyncedAt) || Date.now();
   const room = {
     id: entry.id,
@@ -415,6 +466,9 @@ function restoreRoom(entry) {
     members: new Map(),
     restricted: new Set((Array.isArray(entry.restricted) ? entry.restricted : []).map(String)),
     queue,
+    queueVersion: Number.isSafeInteger(entry.queueVersion) ? entry.queueVersion : 0,
+    playbackId: queue.length ? entry.playbackId || uuidv4() : null,
+    finished: !!entry.finished,
     currentIndex: Math.min(Number.isInteger(entry.currentIndex) ? entry.currentIndex : -1, queue.length - 1),
     isPlaying: !!entry.isPlaying && queue.length > 0,
     listenedMs: Number(entry.listenedMs) || 0,
@@ -437,7 +491,12 @@ function restoreRoom(entry) {
   };
   const previousSong = room.queue[room.currentIndex];
   applyDowntime(room, lastSyncedAt);
-  if (entry.historyPlaybackId && previousSong && previousSong === room.queue[room.currentIndex]) {
+  if (previousSong !== room.queue[room.currentIndex]) {
+    room.queueVersion++;
+    newPlayback(room);
+  }
+  if (entry.historyPlaybackId && previousSong && previousSong === room.queue[room.currentIndex]
+      && (!entry.playbackId || entry.playbackId === room.playbackId)) {
     room.historyPlayback = { song: previousSong, id: entry.historyPlaybackId };
   }
   return room;
@@ -449,13 +508,13 @@ function applyDowntime(room, lastSyncedAt) {
   if (!room.isPlaying || room.currentIndex < 0) return;
   let remaining = room.currentTime + Math.max(0, Date.now() - lastSyncedAt) / 1000;
   if (room.playbackMode === 'repeat') {
-    const value = room.queue[room.currentIndex]?.duration;
-    const duration = typeof value === 'number' ? value : typeof value === 'string' && /^\d+(?::[0-5]\d){1,2}$/.test(value) ? value.split(':').reduce((total, part) => total * 60 + Number(part), 0) : 0;
+    const duration = durationSeconds(room.queue[room.currentIndex]?.duration);
+    if (duration > 0 && remaining >= duration) newPlayback(room);
     room.currentTime = duration > 0 ? remaining % duration : remaining;
     return;
   }
   for (;;) {
-    const duration = Number(room.queue[room.currentIndex]?.duration) || 0;
+    const duration = durationSeconds(room.queue[room.currentIndex]?.duration);
     if (!duration || remaining < duration) break;
     remaining -= duration;
     if (room.currentIndex + 1 < room.queue.length) room.currentIndex++;

@@ -10,6 +10,7 @@ export default function useYouTubePlayer() {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   const currentVideoIdRef = useRef(null);
+  const currentPlaybackRef = useRef(null);
   const desiredPlayingRef = useRef(false);
   const pendingLoadRef = useRef(null);
   const volumeRef = useRef(0.7);
@@ -159,9 +160,9 @@ export default function useYouTubePlayer() {
             readyRef.current = true;
             setReady(true);
             if (pendingLoadRef.current) {
-              const { id, seconds, playing, receivedAt } = pendingLoadRef.current;
+              const { id, seconds, playing, receivedAt, playbackId } = pendingLoadRef.current;
               pendingLoadRef.current = null;
-              loadVideo(id, seconds + (playing ? (performance.now() - receivedAt) / 1000 : 0), playing);
+              loadVideo(id, seconds + (playing ? (performance.now() - receivedAt) / 1000 : 0), playing, { playbackId });
             }
           },
           onStateChange: (event) => {
@@ -248,14 +249,14 @@ export default function useYouTubePlayer() {
     };
   }, []);
 
-  const loadVideo = useCallback((id, startSeconds = 0, playing = true, { preservePosition = false, synchronize = false } = {}) => {
+  const loadVideo = useCallback((id, startSeconds = 0, playing = true, { preservePosition = false, synchronize = false, playbackId } = {}) => {
     desiredPlayingRef.current = playing;
     if (!readyRef.current || !playerRef.current?.loadVideoById) {
-      pendingLoadRef.current = { id, seconds: startSeconds, playing, receivedAt: performance.now() };
+      pendingLoadRef.current = { id, seconds: startSeconds, playing, playbackId, receivedAt: performance.now() };
       return;
     }
 
-    if (currentVideoIdRef.current === id) {
+    if (currentVideoIdRef.current === id && (!playbackId || currentPlaybackRef.current === playbackId)) {
       const state = playerRef.current.getPlayerState?.();
       const now = performance.now();
       // Let loading and previous corrections settle before following the room clock again.
@@ -278,6 +279,8 @@ export default function useYouTubePlayer() {
     }
 
     currentVideoIdRef.current = id;
+    currentPlaybackRef.current = playbackId;
+    playingSinceRef.current = null;
     lastSeekAtRef.current = performance.now();
     setError('');
     history.current?.begin(id);

@@ -55,7 +55,7 @@ test('admin routes: 401 anonymous, 403 non-admin, accounts with notes, room hist
     assert.equal(profile.status, 200);
     assert.deepEqual(profile.data.profile, {
       id: plain.data.user.id, display_name: 'Plain', public_id: plain.data.user.publicId,
-      is_admin: false, equipped_badge: 'badge-whale', bio: '', avatar_url: '', cover_url: '', notes: '0',
+      is_admin: false, equipped_badge: 'badge-whale', name_color: '', bio: '', avatar_url: '', cover_url: '', notes: '0',
     });
     await db.query('UPDATE accounts SET equipped_badge=NULL WHERE id=$1', [plain.data.user.id]);
     assert.equal((await call(profilePath, null, boss.cookie)).data.profile.equipped_badge, null);

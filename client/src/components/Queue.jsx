@@ -203,7 +203,7 @@ export default function Queue({ roomId, queue, currentIndex, onRemove, onMove, a
                     }
                     return (
                       <div
-                        key={`${song.videoId}-${actualIndex}`}
+                        key={song.queueId || `${song.videoId}-${actualIndex}`}
                         className={`relative rounded-lg ${active ? 'z-10' : ''}`}
                         style={{ transform: `translateY(${offsetY}px)`, transition: active ? 'none' : 'transform 150ms ease' }}
                       >

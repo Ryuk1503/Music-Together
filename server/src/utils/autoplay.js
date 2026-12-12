@@ -28,7 +28,7 @@ async function prepareQueueEnd(room, { recommend = getRecommendations, popular, 
         room.currentIndex + 1 < room.queue.length) return;
     const excluded = recommendationExclusions(room, current);
     const song = chooseRecommendation(room, current, candidates, excluded);
-    if (song && addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true })) {
+    if (song && addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true, personalizationEligible: false })) {
       rememberRecommendation(room, song);
       notify();
     }
@@ -50,7 +50,8 @@ async function advanceRoom(room, { notify, recommend = getRecommendations, popul
   const prepared = room.earlyAutoplayRequest;
   room.earlyAutoplayRequest = null;
   if (!failed) rememberArtist(room, current);
-  if (room.recentVideoIds?.at(-1) !== current.videoId) room.recentVideoIds = [...(room.recentVideoIds || []), current.videoId].slice(-50);
+  room.recentVideoIds ||= [];
+  if (!room.recentVideoIds.includes(current.videoId)) room.recentVideoIds.push(current.videoId);
   room.autoplayError = '';
   if (room.currentIndex + 1 < room.queue.length) {
     nextSong(room);
@@ -87,9 +88,12 @@ async function advanceRoom(room, { notify, recommend = getRecommendations, popul
   }
   if (room.currentIndex + 1 >= room.queue.length) {
     const excluded = recommendationExclusions(room, current);
-    const song = personalized && !excluded.has(personalized.videoId)
-      ? personalized : chooseRecommendation(room, current, candidates, excluded);
-    if (!song || !addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true })) {
+    const preferredSong = personalized && !excluded.has(personalized.videoId) ? personalized : null;
+    const song = preferredSong || (personalize
+      ? candidates.find(song => !excluded.has(song.videoId))
+      : chooseRecommendation(room, current, candidates, excluded));
+    if (!song || !addToQueue(room, { ...song, addedBy: 'YouTube đề xuất', recommended: true,
+      personalizationEligible: Boolean(preferredSong) })) {
       room.autoplayError = '';
       notify();
       return;

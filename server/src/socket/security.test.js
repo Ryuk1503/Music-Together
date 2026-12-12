@@ -91,6 +91,8 @@ test('malformed socket payloads do not crash server and queue permissions/valida
   assert.equal(getRoom(roomId).queue.length, 3);
 
   // Host can still remove
-  assert.equal((await ack(host, 'queue:remove', { index: 1 })).success, true);
+  const room = getRoom(roomId);
+  assert.equal((await ack(host, 'queue:remove', { index: 1 })).success, false, 'an old index alone is ambiguous');
+  assert.equal((await ack(host, 'queue:remove', { index: 1, queueId: room.queue[1].queueId, queueVersion: room.queueVersion })).success, true);
   assert.equal(getRoom(roomId).queue.length, 2);
 });

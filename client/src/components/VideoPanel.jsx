@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import useSeekBar from '../hooks/useSeekBar';
 import { Play, Pause, SkipForward, Volume2, VolumeX, Minimize2 } from 'lucide-react';
 
 function formatTime(seconds) {
@@ -9,7 +10,7 @@ function formatTime(seconds) {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-export default function VideoPanel({ duration, currentTime, showVideoAt, isFullscreen = false, onCloseFullscreen, currentSong, isPlaying, volume = 0.7, isHost = false, onPlay, onPause, onSeek, onNext, onVolumeChange }) {
+export default function VideoPanel({ duration, currentTime, showVideoAt, isFullscreen = false, onCloseFullscreen, currentSong, playbackId, isPlaying, volume = 0.7, isHost = false, onPlay, onPause, onSeek, onNext, onVolumeChange }) {
   const [showControls, setShowControls] = useState(true);
   const controlsTimerRef = useRef(null);
   const videoRef = useRef(null);
@@ -21,22 +22,18 @@ export default function VideoPanel({ duration, currentTime, showVideoAt, isFulls
     return target ? showVideoAt(target) : undefined;
   }, [!!currentSong, isFullscreen, showVideoAt]);
 
-  // Keyboard controls in fullscreen (Esc to exit, Space to toggle play/pause)
+  // RoomPage already handles Space, also while the video is fullscreen.
   useEffect(() => {
     if (!isFullscreen) return;
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         onCloseFullscreen?.();
-      } else if (e.code === 'Space' && e.target.tagName !== 'INPUT' && e.target.tagName !== 'TEXTAREA') {
-        e.preventDefault();
-        if (isPlaying) onPause?.();
-        else onPlay?.();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen, isPlaying, onPause, onPlay, onCloseFullscreen]);
+  }, [isFullscreen, onCloseFullscreen]);
 
   // Auto-hide controls in fullscreen MV mode after 3.5s of inactivity
   useEffect(() => {
@@ -59,12 +56,9 @@ export default function VideoPanel({ duration, currentTime, showVideoAt, isFulls
     };
   }, [isFullscreen, isPlaying]);
 
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
-
-  const handleSeekChange = (e) => {
-    const newTime = (parseFloat(e.target.value) / 100) * duration;
-    onSeek?.(newTime);
-  };
+  const { input, seconds, progress } = useSeekBar({
+    playbackId: isHost && isFullscreen ? playbackId : null, currentTime, duration, onSeek,
+  });
 
   const handleVolumeChange = (e) => {
     const v = parseFloat(e.target.value) / 100;
@@ -127,14 +121,12 @@ export default function VideoPanel({ duration, currentTime, showVideoAt, isFulls
                 <div className="max-w-4xl mx-auto flex flex-col gap-2">
                   {/* Seekbar */}
                   <div className="flex items-center gap-3">
-                    <span className="text-xs text-white/80 tabular-nums w-10 text-right">{formatTime(currentTime)}</span>
+                    <span className="text-xs text-white/80 tabular-nums w-10 text-right">{formatTime(seconds)}</span>
                     <input
-                      type="range"
-                      min="0"
-                      max="100"
-                      value={progress}
-                      onChange={handleSeekChange}
-                      disabled={!isHost || !currentSong}
+                      key={playbackId}
+                      {...input}
+                      aria-label="Tua bài hát toàn màn hình"
+                      aria-valuetext={formatTime(seconds)}
                       className="flex-1 h-1 disabled:opacity-40"
                       style={{
                         background: `linear-gradient(to right, #5c7cfa ${progress}%, rgba(255,255,255,0.2) ${progress}%)`,

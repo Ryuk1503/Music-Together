@@ -13,14 +13,15 @@ function roomFor(t) {
   return room;
 }
 const notify = () => {};
-test('failed lookup retries keep the three-song exclusion window and older songs can return',async t=>{
+test('failed lookup retries still exclude every song played in the session',async t=>{
  const room=roomFor(t);room.recentVideoIds=['ddddddddddd','ccccccccccc','bbbbbbbbbbb'];
  const rejected=async()=>[{videoId:'eeeeeeeeeee',author:'Other'}];
  await advanceRoom(room,{notify,recommend:rejected});await advanceRoom(room,{notify,recommend:rejected});
- assert.deepEqual(room.recentVideoIds.slice(-3),['ccccccccccc','bbbbbbbbbbb','aaaaaaaaaaa']);
+ assert.deepEqual(room.recentVideoIds,['ddddddddddd','ccccccccccc','bbbbbbbbbbb','aaaaaaaaaaa']);
  assert.equal(room.queue.length,1);
  await advanceRoom(room,{notify,recommend:async()=>['aaaaaaaaaaa','bbbbbbbbbbb','ccccccccccc','ddddddddddd'].map(videoId=>({videoId,author:'Artist'}))});
- assert.equal(room.queue[room.currentIndex].videoId,'ddddddddddd');
+ assert.equal(room.queue.length,1);
+ assert.equal(room.isPlaying,false);
 });
 test('selects a matching artist, skips repeats, and advances one shared room state', async t => {
  const room=roomFor(t);

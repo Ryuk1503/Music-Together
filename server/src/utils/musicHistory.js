@@ -28,13 +28,14 @@ async function savePlayback({ playbackId, song, sessionId, listenedMs, accountId
     if (accountId && roomPlaybackId && listenedMs >= (duration && duration < 30 ? duration * 800 : 30000)) {
       const title = song.title || song.videoId;
       await client.query(`INSERT INTO account_music_playbacks
-        (account_id, playback_id, video_id, title, author, search_title, artist_key, duration_seconds, listened_ms)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+        (account_id, playback_id, video_id, title, author, search_title, artist_key, duration_seconds, listened_ms, personalization_eligible)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
         ON CONFLICT (account_id, playback_id) DO UPDATE
         SET listened_ms=EXCLUDED.listened_ms, last_heard_at=NOW()
         WHERE account_music_playbacks.video_id=EXCLUDED.video_id
           AND account_music_playbacks.listened_ms < EXCLUDED.listened_ms`,
-      [accountId, roomPlaybackId, song.videoId, title, song.author || '', searchText(title), artistKey(song), duration, listenedMs]);
+      [accountId, roomPlaybackId, song.videoId, title, song.author || '', searchText(title),
+        artistKey(song), duration, listenedMs, song.personalizationEligible !== false]);
     }
     if (accountId && roomPlaybackId && listeningSpans.length) {
       await client.query(`WITH spans AS (

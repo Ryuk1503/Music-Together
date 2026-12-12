@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef , useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
-import { subscribeToRoom } from '../roomConnection';
+import { subscribeToSession, controlsRoom } from '../roomSession';
 import useYouTubePlayer from '../hooks/useYouTubePlayer';
 import Player from '../components/Player';
 import SearchPanel from '../components/SearchPanel';
@@ -36,6 +36,9 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
   const [members, setMembers] = useState([]);
   const [messages, setMessages] = useState([]);
   const [queue, setQueue] = useState([]);
+  const [queueVersion, setQueueVersion] = useState();
+  const [playbackId, setPlaybackId] = useState();
+  const [reconnecting, setReconnecting] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(-1);
   const [currentSong, setCurrentSong] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -57,7 +60,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
   const [showPlaylist, setShowPlaylist] = useState(false);
   const closePlaylist = useCallback(() => setShowPlaylist(false), []);
   const [showSleepMenu, setShowSleepMenu] = useState(false);
-  const [sleepTimer, setSleepTimer] = useState(null); // null | { mode: "time", endAt } | { mode: "song", videoId }
+  const [sleepTimer, setSleepTimer] = useState(null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
   const sleepMenuRef = useRef(null);
   const [hideVideo, setHideVideo] = useState(() => {
@@ -184,16 +187,21 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     if (!socket || endedRef.current) return;
 
     const password = location.state?.password || null;
-    return subscribeToRoom(socket, { roomId, password }, (res) => {
+    return subscribeToSession(socket, { roomId, password }, (res) => {
+      setReconnecting(false);
       setRoom(res.room);
       setMembers(res.members);
       setMessages(res.messages || []);
-      setIsHost(res.room.hostId === user.id);
+      const canControl = controlsRoom(res.room, socket, user.id);
+      setIsHost(canControl);
+      if (canControl) setSleepTimer(timer => res.room.sleepAfter ? { mode: 'song' } : timer?.mode === 'time' ? timer : null);
       setRestricted(res.restricted || []);
 
       if (res.playbackState) {
         receiveListeningTime(res.playbackState.listeningTime);
         setQueue(res.playbackState.queue);
+        setQueueVersion(res.playbackState.queueVersion);
+        setPlaybackId(res.playbackState.playbackId);
         setCurrentIndex(res.playbackState.currentIndex);
         setCurrentSong(res.playbackState.currentSong);
         setIsPlaying(res.playbackState.isPlaying);
@@ -204,14 +212,14 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
         setAutoplayError(res.playbackState.autoplayError || '');
         pendingSeekRef.current = res.playbackState.currentTime || 0;
         desiredPlayingRef.current = res.playbackState.isPlaying;
-        if (res.playbackState.currentSong) yt.loadVideo(res.playbackState.currentSong.videoId, pendingSeekRef.current, desiredPlayingRef.current, { preservePosition: true });
+        if (res.playbackState.currentSong) yt.loadVideo(res.playbackState.currentSong.videoId, pendingSeekRef.current, desiredPlayingRef.current, { preservePosition: true, playbackId: res.playbackState.playbackId });
       }
 
       setLoading(false);
     }, (error) => {
       if (onExit) onExit(error);
       else navigate('/', { replace: true, state: { error } });
-    });
+    }, () => setReconnecting(true));
   }, [socket, roomId, user.id, location.state?.password, navigate, onExit]);
 
   // Socket snapshots load the video; the hook queues them until IFrame readiness.
@@ -235,13 +243,13 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     if (!socket || !isHost || !yt.ready || !currentSong || summary) return;
     const sync = () => {
       if (socket.connected && desiredPlayingRef.current) socket.emit('player:clock', {
-        videoId: currentSong.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
+        roomId, playbackId, videoId: currentSong.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
       });
     };
     sync();
     const timer = setInterval(sync, 2000);
     return () => clearInterval(timer);
-  }, [socket, isHost, yt.ready, currentSong?.videoId, summary, yt.getCurrentTime, yt.getDuration]);
+  }, [socket, isHost, yt.ready, roomId, playbackId, currentSong?.videoId, summary, yt.getCurrentTime, yt.getDuration]);
 
   // Track the native player position for the page and system media controls
   useEffect(() => {
@@ -266,8 +274,8 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     yt.onPlayingRef.current = () => {
       if (endedRef.current) { yt.pause(); return; }
       setIsPlaying(true);
-      if (isHost && socket) socket.emit('player:clock', {
-        videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
+      if (isHost && socket?.connected) socket.emit('player:clock', {
+        roomId, playbackId, videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
       });
     };
     yt.onPausedRef.current = () => {
@@ -276,16 +284,16 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     };
     yt.onEndedRef.current = () => {
       setIsPlaying(false);
-      if (isHost && socket) socket.emit('player:ended', {
-        videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
+      if (isHost && socket?.connected) socket.emit('player:ended', {
+        roomId, playbackId, videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(),
       });
     };
     yt.onErrorRef.current = (errorCode) => {
-      if (isHost && socket) socket.emit('player:errorSkip', {
-        videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(), errorCode,
+      if (isHost && socket?.connected) socket.emit('player:errorSkip', {
+        roomId, playbackId, videoId: currentSong?.videoId, currentTime: yt.getCurrentTime(), duration: yt.getDuration(), errorCode,
       });
     };
-  }, [currentSong?.videoId, isHost, socket, yt.onPlayingRef, yt.onPausedRef, yt.onEndedRef, yt.onErrorRef, yt]);
+  }, [roomId, playbackId, currentSong?.videoId, isHost, socket, yt.onPlayingRef, yt.onPausedRef, yt.onEndedRef, yt.onErrorRef, yt]);
 
   // Socket event listeners
   useEffect(() => {
@@ -302,9 +310,11 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
     };
 
-    const onHostChanged = ({ hostId }) => {
-      setIsHost(hostId === user.id);
-      setRoom((prev) => (prev ? { ...prev, hostId } : prev));
+    const onHostChanged = (host) => {
+      const canControl = controlsRoom(host, socket, user.id);
+      setIsHost(canControl);
+      if (canControl && host.sleepAfter) setSleepTimer({ mode: 'song' });
+      setRoom((prev) => (prev ? { ...prev, ...host } : prev));
     };
 
     const onPlayerPlay = ({ currentTime: ct }) => {
@@ -331,8 +341,8 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       yt.seekTo(ct);
     };
 
-    const onPlayerClock = ({ videoId, currentTime: ct }) => {
-      if (videoId !== currentSong?.videoId || !desiredPlayingRef.current || !Number.isFinite(ct) ||
+    const onPlayerClock = ({ videoId, playbackId: id, currentTime: ct }) => {
+      if ((id && id !== playbackId) || videoId !== currentSong?.videoId || !desiredPlayingRef.current || !Number.isFinite(ct) ||
           !socket.connected || document.visibilityState !== 'visible' || !yt.isSyncReady() ||
           Math.abs(yt.getCurrentTime() - ct) <= 3) { driftSince = null; return; }
       const direction = Math.sign(yt.getCurrentTime() - ct);
@@ -348,6 +358,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
         clockCorrectionRef.current = null;
         const roundTrip = performance.now() - probe.startedAt;
         if (!active || err || !result?.success || !result.isPlaying || result.videoId !== videoId ||
+            (result.playbackId && result.playbackId !== playbackId) ||
             !Number.isFinite(result.currentTime) || roundTrip > 1500 || playbackRevision !== probe.revision ||
             !desiredPlayingRef.current || document.visibilityState !== 'visible' || !yt.isSyncReady()) return;
         yt.loadVideo(videoId, result.currentTime + roundTrip / 2000, true, { preservePosition: true, synchronize: true });
@@ -358,6 +369,8 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       playbackRevision++;
       receiveListeningTime(playbackState.listeningTime);
       setQueue(playbackState.queue);
+      setQueueVersion(playbackState.queueVersion);
+      setPlaybackId(playbackState.playbackId);
       setCurrentIndex(playbackState.currentIndex);
       setCurrentSong(playbackState.currentSong);
       setIsPlaying(playbackState.isPlaying);
@@ -369,11 +382,12 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       desiredPlayingRef.current = playbackState.isPlaying;
       pendingSeekRef.current = playbackState.currentTime || 0;
       if (playbackState.currentSong) {
-        yt.loadVideo(playbackState.currentSong.videoId, playbackState.currentTime || 0, playbackState.isPlaying, { preservePosition: true, synchronize: !snapshot });
+        yt.loadVideo(playbackState.currentSong.videoId, playbackState.currentTime || 0, playbackState.isPlaying, { preservePosition: true, synchronize: !snapshot, playbackId: playbackState.playbackId });
       }
     };
 
-    const onQueueUpdated = ({ queue: q, currentIndex: ci }) => {
+    const onQueueUpdated = ({ queue: q, currentIndex: ci, queueVersion: version }) => {
+      setQueueVersion(version);
       setQueue(q);
       setCurrentIndex(ci);
     };
@@ -409,6 +423,8 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       setSummary(result);
       try { sessionStorage.setItem(`room-summary:${roomId}`, JSON.stringify(result)); } catch { /* Storage may be unavailable. */ }
     };
+    const onEndFailed = message => { setSleepTimer(null); setEndError(message); };
+    socket.on('room:endFailed', onEndFailed);
     socket.on('room:ended', onRoomEnded);
     const onTimerDisconnect = () => setTimerConnected(false);
     socket.on('room:listeningTime', receiveListeningTime);
@@ -420,17 +436,18 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       const startedAt = performance.now();
       socket.timeout(10000).emit('room:join', { roomId, password: location.state?.password || null }, (error, res) => {
         if (!active || error || endedRef.current || document.visibilityState !== 'visible') return;
+        if (res?.code === 'AUTH_UNAVAILABLE' || res?.code === 'RATE_LIMIT') return;
         if (!res?.success) {
           const error = res?.error || 'Phòng không còn tồn tại.';
           if (onExit) onExit(error); else navigate('/', { replace: true, state: { error } });
           return;
         }
-        setIsHost(res.room.hostId === user.id);
+        setIsHost(controlsRoom(res.room, socket, user.id));
         setMembers(res.members);
         setMessages(res.messages || []);
         setRestricted(res.restricted || []);
         if (playbackRevision !== revision) return;
-        if (performance.now() - startedAt > 1500 && res.playbackState.currentSong?.videoId === currentSong?.videoId
+        if (performance.now() - startedAt > 1500 && res.playbackState.playbackId === playbackId && res.playbackState.currentSong?.videoId === currentSong?.videoId
             && res.playbackState.isPlaying && desiredPlayingRef.current) return;
         if (res.playbackState.isPlaying) res.playbackState.currentTime += (performance.now() - startedAt) / 2000;
         pendingSeekRef.current = res.playbackState.currentTime || 0;
@@ -458,6 +475,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       active = false;
       clockCorrectionRef.current = null;
       document.removeEventListener('visibilitychange', onVisible);
+      socket.off('room:endFailed', onEndFailed);
       socket.off('room:ended', onRoomEnded);
       socket.off('room:listeningTime', receiveListeningTime);
       socket.off('disconnect', onTimerDisconnect);
@@ -476,39 +494,45 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       socket.off('member:listUpdated', onMemberListUpdated);
       socket.off('room:kicked', onKicked);
     };
-  }, [socket, user, roomId, location.state?.password, navigate, onExit, isHost, currentSong?.videoId]);
+  }, [socket, user, roomId, location.state?.password, navigate, onExit, isHost, playbackId, currentSong?.videoId]);
 
   // Playback controls — anyone can play/pause
+  const sendPlayback = useCallback((event, extra = {}) => {
+    if (!socket?.connected || reconnecting || !currentSong) return;
+    const target = { roomId, playbackId, videoId: currentSong.videoId, ...extra };
+    socket.timeout(5000).emit(event, target, (error, result) => {
+      if (!error && result?.success) return setEndError('');
+      if (!socket.connected) return;
+      setEndError(result?.error || 'Lệnh phát chưa được xác nhận. Hãy thử lại.');
+      if (event === 'player:play' && !desiredPlayingRef.current) yt.pause();
+    });
+  }, [socket, reconnecting, currentSong, roomId, playbackId, yt.pause]);
+
   const handlePlay = useCallback(() => {
-    if (!socket) return;
-    socket.emit('player:play', {});
-    desiredPlayingRef.current = true;
+    if (!socket?.connected || reconnecting || !currentSong) return;
+    sendPlayback('player:play');
+    // Keep the gesture for browsers that require it to unlock audio.
     yt.play();
-  }, [socket, yt, currentSong]);
+  }, [socket, reconnecting, currentSong, sendPlayback, yt.play]);
 
   const handlePause = useCallback(() => {
-    if (!socket) return;
-    socket.emit('player:pause', {});
-    desiredPlayingRef.current = false;
-    yt.pause();
-  }, [socket, yt]);
+    sendPlayback('player:pause');
+  }, [sendPlayback]);
 
   const handleSeek = useCallback(
     (time) => {
-      if (!isHost || !socket) return;
+      if (!isHost || !socket?.connected) return;
       clockCorrectionRef.current = null;
       lastClockProbeRef.current = performance.now();
-      yt.seekTo(time);
-      setCurrentTime(time);
-      socket.emit('player:seek', { currentTime: time });
+      sendPlayback('player:seek', { currentTime: time });
     },
-    [isHost, socket, yt]
+    [isHost, socket, sendPlayback]
   );
 
   const handleNext = useCallback(() => {
-    if (!isHost || !socket) return;
-    socket.emit('player:next', { videoId: currentSong?.videoId });
-  }, [isHost, socket, currentSong?.videoId]);
+    if (!isHost || !socket?.connected || reconnecting || !currentSong) return;
+    socket.emit('player:next', { roomId, playbackId, videoId: currentSong.videoId });
+  }, [isHost, socket, reconnecting, roomId, playbackId, currentSong]);
 
   nativeActionsRef.current = currentSong && !summary ? {
     play: handlePlay,
@@ -630,14 +654,13 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
 
   const handleAddToQueue = useCallback(
     (song) => {
-      if (!socket) return;
-      socket.emit('queue:add', song, (res) => {
-        if (!res.success) {
-          alert(res.error || 'Không thể thêm bài hát');
-        }
+      if (!socket?.connected || reconnecting) return setAutoAddError('Chờ kết nối lại để thêm bài hát.');
+      setAutoAddError('');
+      socket.timeout(5000).emit('queue:add', { ...song, roomId }, (error, res) => {
+        if (error || !res?.success) setAutoAddError(res?.error || 'Chưa xác nhận được thao tác thêm bài.');
       });
     },
-    [socket]
+    [socket, roomId, reconnecting]
   );
 
   const handleAutoAdd = useCallback(() => {
@@ -652,25 +675,16 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     });
   }, [socket, autoAdding]);
 
-  const handleRemoveFromQueue = useCallback(
-    (index) => {
-      if (!socket) return;
-      socket.emit('queue:remove', { index }, (res) => {
-        if (!res.success) console.error('Failed to remove from queue');
-      });
-    },
-    [socket]
-  );
-
-  const handleMoveInQueue = useCallback(
-    (fromIndex, toIndex) => {
-      if (!socket) return;
-      socket.emit('queue:move', { fromIndex, toIndex }, (res) => {
-        if (!res.success) console.error('Failed to move in queue');
-      });
-    },
-    [socket]
-  );
+  const editQueue = useCallback((event, index, positions) => {
+    if (!socket?.connected || reconnecting || !queue[index]) return;
+    setAutoAddError('');
+    socket.timeout(5000).emit(event, { roomId, queueId: queue[index].queueId, queueVersion, ...positions }, (error, result) => {
+      if (error || !result?.success) setAutoAddError(result?.error || 'Chưa cập nhật được hàng đợi. Hãy thử lại.');
+    });
+  }, [socket, roomId, queue, queueVersion, reconnecting]);
+  const handleRemoveFromQueue = useCallback(index => editQueue('queue:remove', index, { index }), [editQueue]);
+  const handleMoveInQueue = useCallback((fromIndex, toIndex) =>
+    editQueue('queue:move', fromIndex, { fromIndex, toIndex }), [editQueue]);
 
   const handleToggleAutoplay = useCallback(() => {
     if (!isHost || !socket) return;
@@ -797,13 +811,15 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     return () => clearInterval(id);
   }, [sleepTimer, triggerEndRoom]);
 
-  useEffect(() => {
-    if (sleepTimer?.mode !== 'song') return;
-    if (currentSong?.videoId !== sleepTimer.videoId) {
-      setSleepTimer(null);
-      triggerEndRoom(false);
-    }
-  }, [sleepTimer, currentSong?.videoId, triggerEndRoom]);
+  const changeSleepTimer = next => {
+    setShowSleepMenu(false);
+    if (next?.mode !== 'song' && sleepTimer?.mode !== 'song') return setSleepTimer(next);
+    if (!socket?.connected || reconnecting) return setEndError('Chờ kết nối lại để đổi hẹn giờ.');
+    socket.timeout(5000).emit('room:sleepAfterTrack', { roomId, playbackId, enabled: next?.mode === 'song' }, (error, result) => {
+      if (error || !result?.success) setEndError('Chưa xác nhận được hẹn giờ. Hãy thử lại.');
+      else setSleepTimer(next);
+    });
+  };
 
   const formatSleepCountdown = (sec) => {
     const m = Math.floor(sec / 60);
@@ -816,7 +832,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
       <Music size={22} className="text-primary-400 shrink-0" />
       <button onClick={() => navigate(`/room/${roomId}`, { state: location.state })} className="flex-1 min-w-0 text-left" title="Quay lại phòng">
         <p className="text-white text-sm font-medium truncate">{summary ? 'Buổi nghe đã kết thúc — xem tổng kết' : currentSong?.title || room?.name || 'Đang kết nối phòng…'}</p>
-        <p className="text-dark-200 text-xs truncate">{room?.name} · {summary ? 'Xem tổng kết' : 'Quay lại phòng'}</p>
+          <p className="text-dark-200 text-xs truncate">{room?.name} · {summary ? 'Xem tổng kết' : reconnecting ? 'Đang kết nối lại…' : 'Quay lại phòng'}</p>
       </button>
       {!summary && currentSong && <button onClick={isPlaying ? handlePause : handlePlay} className="p-2 text-white rounded-lg hover:bg-dark-600" aria-label={isPlaying ? 'Tạm dừng' : 'Phát'}>
         {isPlaying ? <Pause size={20} /> : <Play size={20} />}
@@ -830,12 +846,14 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-dark-900">
         <div className="w-8 h-8 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" />
+          {reconnecting && <button className="ml-3 text-white" onClick={handleLeaveRoom}>Đang kết nối lại… Rời phòng</button>}
       </div>
     );
   }
 
   const playerProps = {
     showVideoAt: yt.showVideoAt,
+    playbackId,
     currentSong,
     isPlaying,
     currentTime,
@@ -880,6 +898,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
 
   return (
     <div className="h-screen flex flex-col bg-dark-900 overflow-hidden">
+      {reconnecting && <p role="status" className="text-center py-1 text-sm text-amber-300">Mất kết nối. Đang vào lại phòng…</p>}
 
       {/* Header */}
       <header className="bg-dark-800 border-b border-dark-500 px-3 sm:px-4 py-3 flex gap-2 items-center flex-shrink-0">
@@ -943,7 +962,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
                     key={mins}
                     type="button"
                     onClick={() => {
-                      setSleepTimer({ mode: 'time', endAt: Date.now() + mins * 60 * 1000 });
+                      changeSleepTimer({ mode: 'time', endAt: Date.now() + mins * 60 * 1000 });
                       setShowSleepMenu(false);
                     }}
                     className="w-full rounded-lg px-3 py-2.5 text-left text-sm text-dark-100 hover:bg-dark-600"
@@ -955,7 +974,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
                   type="button"
                   disabled={!currentSong}
                   onClick={() => {
-                    if (currentSong) setSleepTimer({ mode: 'song', videoId: currentSong.videoId });
+                    if (currentSong) changeSleepTimer({ mode: 'song' });
                     setShowSleepMenu(false);
                   }}
                   className="w-full rounded-lg px-3 py-2.5 text-left text-sm text-dark-100 hover:bg-dark-600 disabled:opacity-40 disabled:cursor-not-allowed"
@@ -965,7 +984,7 @@ export default function RoomPage({ minimized = false, onExit } = {}) {
                 {sleepTimer && (
                   <button
                     type="button"
-                    onClick={() => { setSleepTimer(null); setShowSleepMenu(false); }}
+                    onClick={() => changeSleepTimer(null)}
                     className="mt-1 w-full rounded-lg px-3 py-2.5 text-left text-sm text-red-400 hover:bg-red-400/10"
                   >
                     Hủy hẹn giờ

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Clock3, Heart, Trash2, Pencil, X, Radio, Loader2 } from 'lucide-react';
 import SiteHeader from '../components/SiteHeader';
@@ -18,6 +18,11 @@ export default function FavouriteSongsPage() {
   const socket = useSocket();
   const navigate = useNavigate();
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const pendingRoom = useRef(null);
+  useEffect(() => () => {
+    if (pendingRoom.current && socket?.connected) socket.emit('room:cancelCreate', { requestId: pendingRoom.current });
+    pendingRoom.current = null;
+  }, [socket]);
   const [songs, setSongs] = useState(null);
   const [playlist, setPlaylist] = useState({ title: 'Favourite Song', cover_url: '', background_url: '' });
   const [editing, setEditing] = useState(null);
@@ -78,7 +83,12 @@ export default function FavouriteSongsPage() {
     if (creatingRoom || busy || !songs?.length) return;
     if (!socket?.connected) { setError('Chưa kết nối được với phòng nhạc. Vui lòng thử lại sau ít giây.'); socket?.connect(); return; }
     setCreatingRoom(true); setError(''); setNotice('');
-    socket.timeout(10000).emit('room:create', { fromPlaylist: true }, (err, result) => {
+    const requestId = crypto.randomUUID();
+    pendingRoom.current = requestId;
+    socket.timeout(10000).emit('room:create', { fromPlaylist: true, requestId }, (err, result) => {
+      if (requestId !== pendingRoom.current) return;
+      pendingRoom.current = null;
+      if (err && socket.connected) socket.emit('room:cancelCreate', { requestId });
       setCreatingRoom(false);
       if (err || !result?.success) { setError(result?.error || 'Chưa tạo được phòng. Vui lòng thử lại.'); return; }
       navigate(`/room/${result.room.id}`);

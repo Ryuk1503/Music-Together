@@ -4,6 +4,45 @@ const { createRoom, getRoom, joinRoom, leaveRoom, deleteRoom, addToQueue, update
 
 const host = { userId: 'u-host', username: 'Host', socketId: 's1' };
 
+test('freezes pause and caps credited time at the song boundary during host recovery', t => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const room = createRoom({ name: 'Clock', host });
+  t.after(() => deleteRoom(room.id));
+  joinRoom(room.id, 's1', host);
+  joinRoom(room.id, 'guest', { userId: 'guest', username: 'Guest' });
+  addToQueue(room, { videoId: 'aaaaaaaaaaa', duration: '1:00' });
+  updatePlaybackState(room, { currentTime: 15, isPlaying: true });
+  now += 5000;
+  updatePlaybackState(room, { isPlaying: false });
+  assert.equal(room.currentTime, 20);
+  now += 9000;
+  updatePlaybackState(room, { isPlaying: true });
+  leaveRoom(room.id, 's1', { reconnecting: true });
+  now += 43000;
+  updatePlaybackState(room, { isPlaying: false, currentTime: 60 });
+  assert.equal(room.listenedMs, 45000);
+});
+
+test('restores IDs, migrates old queue entries and rolls mm:ss tracks to the correct play', t => {
+  const room = createRoom({ name: 'Restart', host });
+  t.after(() => deleteRoom(room.id));
+  joinRoom(room.id, 's1', host);
+  for (let i = 0; i < 2; i++) addToQueue(room, { videoId: 'aaaaaaaaaaa', duration: '1:00' });
+  updatePlaybackState(room, { currentTime: 55, isPlaying: true });
+  const snapshot = snapshotRooms().find(entry => entry.id === room.id);
+  deleteRoom(room.id);
+  const [restored] = restoreRooms([{ ...snapshot, lastSyncedAt: Date.now() - 10000 }]);
+  assert.equal(restored.currentIndex, 1);
+  assert.notEqual(restored.playbackId, room.playbackId);
+  assert.equal(restored.queue[1].queueId, room.queue[1].queueId);
+  deleteRoom(room.id);
+  const [legacy] = restoreRooms([{ ...snapshot, queue: snapshot.queue.map(({ videoId }) => ({ videoId })),
+    playbackId: undefined, queueVersion: undefined }]);
+  assert.ok(legacy.playbackId && legacy.queue[0].queueId);
+  assert.notEqual(legacy.queue[0].queueId, legacy.queue[1].queueId);
+});
+
 test('deleteRoom fires onClosed once with the full participant list', () => {
   const room = createRoom({ name: 'End', host });
   joinRoom(room.id, 's1', { userId: 'u-host', username: 'Host' });

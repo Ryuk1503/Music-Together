@@ -36,9 +36,13 @@ function chooseRecommendation(room, current, candidates, excluded, random = Math
 }
 
 function recommendationExclusions(room, current) {
-  const history = room.recentVideoIds || [];
-  const recent = history.at(-1) === current.videoId ? history.slice(-3) : [...history.slice(-2), current.videoId];
-  return new Set([...recent, ...(room.blockedVideoIds || []), ...room.queue.slice(room.currentIndex + 1).map(song => song.videoId)]);
+  return new Set([
+    ...(room.recentVideoIds || []),
+    current.videoId,
+    ...(room.songListening?.keys() || []),
+    ...(room.blockedVideoIds || []),
+    ...room.queue.map(song => song.videoId),
+  ]);
 }
 
 async function getPopularSong(excluded, used, database = require('../config/db').pool) {
@@ -56,7 +60,10 @@ async function getRoomRecommendations(room, current, recommend, popular = getPop
   let candidates = [];
   try { candidates = await recommend(current.videoId); } catch { /* Try the local catalog. */ }
   const excluded = recommendationExclusions(room, current);
-  if (chooseRecommendation(room, current, candidates, excluded)) return candidates;
+  const hasSuggestion = includeAll
+    ? candidates.some(song => !excluded.has(song.videoId))
+    : chooseRecommendation(room, current, candidates, excluded);
+  if (hasSuggestion) return candidates;
   let song;
   try { song = await popular(excluded, room.fallbackVideoIds || []); }
   catch (error) { if (!includeAll) throw error; }

@@ -52,13 +52,12 @@ test('missing seed, restricted user and provider failure return useful errors',a
  assert.equal(result.success,false);assert.equal(room.autoAdding,false);
 });
 
-test('automatic add only matches current artist and permits the fourth-most-recent song',async t=>{
+test('automatic add excludes older songs from the same session',async t=>{
  const room=makeRoom(t);
  room.recentVideoIds=['ddddddddddd','ccccccccccc','bbbbbbbbbbb'];
  room.queue=[{videoId:'ddddddddddd',author:'Artist'},room.queue[0]];room.currentIndex=1;
  const candidates=['aaaaaaaaaaa','bbbbbbbbbbb','ccccccccccc','ddddddddddd'].map(videoId=>({videoId,author:'Artist'}));
  assert.equal((await addAutomaticSong(room,'host',user,{recommend:async()=>[{videoId:'eeeeeeeeeee',author:'Other'}]})).success,false);
- assert.equal((await addAutomaticSong(room,'host',user,{recommend:async()=>candidates})).success,true);
- assert.equal(room.queue.at(-1).videoId,'ddddddddddd');
  assert.equal((await addAutomaticSong(room,'host',user,{recommend:async()=>candidates})).success,false);
+ assert.equal(room.queue.length,2);
 });

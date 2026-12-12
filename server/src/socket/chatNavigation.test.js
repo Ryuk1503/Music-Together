@@ -42,7 +42,7 @@ test('chat replies use server originals and changing rooms preserves one members
   received = new Promise(resolve => alice.once('chat:message', resolve));
   bob.emit('chat:message', { text: 'Reply', replyToId: original.id, replyTo: { text: 'forged' } });
   const reply = await received;
-  assert.deepEqual(reply.replyTo, { id: original.id, username: 'Alice', text: 'Original' });
+  assert.deepEqual(reply.replyTo, { id: original.id, userId: 'Alice', username: 'Alice', nameColor: '', text: 'Original' });
   assert.equal(reply.username, 'Bob');
   assert.equal(reply.isAdmin, false);
   const rejoined = await ack(bob, 'room:join', { roomId: first });

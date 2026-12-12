@@ -1,4 +1,5 @@
 const { changed } = require('./roomManager');
+const { randomUUID } = require('node:crypto');
 const { durationSeconds } = require('./autoplay');
 
 const ENABLED = true;
@@ -164,11 +165,13 @@ async function maybeTriggerChristmasEasterEgg(room, {
 
     const entry = {
       ...chosen,
+      queueId: randomUUID(),
       addedBy: 'Quà Giáng Sinh',
       recommended: true,
       easterEgg: 'christmas',
     };
     room.queue.splice(room.currentIndex + 1, 0, entry);
+    room.queueVersion = (room.queueVersion || 0) + 1;
     room.easterEggChance = INITIAL_CHANCE;
     changed();
 
